@@ -23,11 +23,14 @@ import { CONTEXT_LABEL, CONTEXT_UNKNOWN } from "./messages.js";
  */
 export type ContextLevel = "healthy" | "warning" | "high" | "critical";
 
-/** `bar` = meter + percent, `text` = the old `ctx 12%`, `off` = no segment. */
-export type ContextBarMode = "bar" | "text" | "off";
+/**
+ * `bar` = 标签 + 进度条 + 百分比，`text` = 旧的 `上下文 12%`，`percent` = 只有数字
+ * （底部只留百分比：既不画条，也不写「上下文」），`off` = 整段不显示。
+ */
+export type ContextBarMode = "bar" | "text" | "percent" | "off";
 
-export const CONTEXT_BAR_MODES: readonly ContextBarMode[] = ["bar", "text", "off"];
-export const DEFAULT_CONTEXT_BAR_MODE: ContextBarMode = "bar";
+export const CONTEXT_BAR_MODES: readonly ContextBarMode[] = ["bar", "text", "percent", "off"];
+export const DEFAULT_CONTEXT_BAR_MODE: ContextBarMode = "percent";
 export const DEFAULT_CONTEXT_BAR_WIDTH = 10;
 /** Below 4 cells a meter stops reading as a proportion; above 40 it crowds out
  *  cwd/branch/cost on an 80-column terminal. */
@@ -126,14 +129,16 @@ export interface ContextMeterInput {
 export function renderContextSegment(input: ContextMeterInput, paint: ContextPaint): string | null {
 	if (input.mode === "off") return null;
 	if (input.tokens === undefined) return null;
-	const label = paint.label(CONTEXT_LABEL);
+	// percent 模式只留数字，所以不拼标签；withLabel 负责在没标签时不留多余空格。
+	const label = input.mode === "percent" ? "" : paint.label(CONTEXT_LABEL);
+	const withLabel = (body: string): string => (label ? `${label} ${body}` : body);
 	// null = pi has no trustworthy estimate (right after compaction); NaN/Infinity
 	// can only come from a broken usage payload — both read as "unknown".
-	if (input.tokens === null || !Number.isFinite(input.tokens)) return `${label} ${paint.dim(CONTEXT_UNKNOWN)}`;
+	if (input.tokens === null || !Number.isFinite(input.tokens)) return withLabel(paint.dim(CONTEXT_UNKNOWN));
 	if (input.tokens <= 0) return null;
 	// No window: the model advertises none, so there is no denominator for a meter
 	// or a percentage — fall back to the absolute count.
-	if (!(input.window > 0)) return `${label} ${paint.dim(formatContextTokens(input.tokens))}`;
+	if (!(input.window > 0)) return withLabel(paint.dim(formatContextTokens(input.tokens)));
 
 	const percent = (input.tokens / input.window) * 100;
 	const level = contextLevel(percent);
@@ -157,7 +162,7 @@ export function renderContextSegment(input: ContextMeterInput, paint: ContextPai
 	if (input.detailed) {
 		parts.push(paint.dim(`(${formatContextTokens(input.tokens)}/${formatContextTokens(input.window)})`));
 	}
-	return `${label} ${meter}${parts.join(" ")}`;
+	return withLabel(`${meter}${parts.join(" ")}`);
 }
 
 // ---------------------------------------------------------------------------

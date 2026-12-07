@@ -1,7 +1,7 @@
 /**
- * CC status line: model / git branch / context meter / cost / session totals,
- * via setFooter. 底部不显示项目路径，也不显示思考状态徽章（用户要求），所以这里
- * 比 CC 的 StatusLine 少了这两项。Fields mirror CC's StatusLine; the
+ * CC status line: model / thinking level / git branch / context meter / cost /
+ * session totals, via setFooter. 底部不显示项目路径；思考等级照旧显示，只是不再
+ * 带「思考」这两个字的标签（用户要求）。Fields mirror CC's StatusLine; the
  * coloring does not — CC stays on dim/muted tokens, while this line gives each
  * datum its own hue from the coral/teal palette (status-colors.ts) and keeps
  * only chrome (separators, totals) muted. The context segment is a meter
@@ -18,6 +18,7 @@ import {
 	STATUS_DETAIL_BADGE,
 	STATUS_NO_MODEL,
 	statusSessionTotals,
+	thinkingLevelLabel,
 	UNIT_HOUR,
 	UNIT_MINUTE,
 	UNIT_SECOND,
@@ -60,6 +61,10 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 	// what the segment should show, and neither necessarily triggers a redraw on
 	// its own. Assigned when the footer factory runs, cleared on dispose.
 	let repaint: () => void = () => {};
+
+	// 思考等级是会话级状态，不是每条消息的值：它一变就重绘，否则模型旁边的
+	// 等级会一直显示旧值。
+	pi.on("thinking_level_select", async () => repaint());
 
 	// After compaction pi reports tokens as null (it refuses to trust the
 	// pre-compaction estimate), so repaint to `ctx ?` immediately rather than
@@ -122,6 +127,9 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 				invalidate() {},
 				render(width: number): string[] {
 					const model = ctx.model?.id ?? STATUS_NO_MODEL;
+					// 思考等级只对推理模型显示；从 pi 取而不是 ctx —— ctx 在 session_start
+					// 时就固定了，shift+tab / /thinking 改过之后会拿到旧值。
+					const thinking = ctx.model?.reasoning === true ? pi.getThinkingLevel() : undefined;
 					const branch = footerData.getGitBranch();
 					const usage = ctx.getContextUsage();
 					// getContextUsage resolves the model's window; the explicit fallback
@@ -155,9 +163,15 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						},
 					);
 
-					const assemble = (withBranch: boolean): string => {
+					const assemble = (withBranch: boolean, withThinking: boolean): string => {
 						// The model is the line's anchor: bold + coral, so it reads first.
 						const parts: string[] = [bold(tint(piCoralTeal.semantic.model)(model))];
+						if (withThinking && thinking !== undefined) {
+							// 只留等级本身，不再带「思考」这两个字的标签（用户要求）；
+							// level 是宿主值（off/low/medium/high），只在显示这一步转成中文。
+							const label = thinkingLevelLabel(thinking);
+							parts.push(thinking === "off" ? muted(label) : tint(piCoralTeal.accent.teal)(label));
+						}
 						if (withBranch && branch) parts.push(tint(piCoralTeal.semantic.branch)(`⎇ ${branch}`));
 						if (contextSegment) parts.push(contextSegment);
 						if (cost > 0) parts.push(tint(piCoralTeal.semantic.cost)(`$${cost.toFixed(2)}`));
@@ -176,10 +190,11 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						return parts.join(separator(" · "));
 					};
 
-					// 窄终端：先丢 git 分支，再截断。行尾被切掉丢的正好是本扩展加上的
-					// context meter（外加 cost 与 totals），所以降级必须保住这一段。
-					let line = assemble(true);
-					if (visibleWidth(line) > width) line = assemble(false);
+					// 窄终端：先丢 git 分支，再丢思考等级，最后才截断。行尾被切掉丢的正好
+					// 是本扩展加上的 context meter（外加 cost 与 totals），所以降级要保住这一段。
+					let line = assemble(true, true);
+					if (visibleWidth(line) > width) line = assemble(false, true);
+					if (visibleWidth(line) > width) line = assemble(false, false);
 					return [truncateToWidth(line, width, "")];
 				},
 			};

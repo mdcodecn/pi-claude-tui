@@ -1,16 +1,22 @@
 /**
  * Builtin tool rendering (read/bash/grep/find/ls/edit/write), CC-aligned.
  *
- * execute delegates to pi's builtin tool factories; renderCall/renderResult
- * produce CC-style rows: `⏺ BoldName(detail)` call headers and `⎿`-prefixed
- * result bodies. Group-aware (non-leader members render zero lines via a
- * self-shell; see grouping.ts). Live preview for streaming bash.
+ * execute delegates to pi's builtin tool factories.
  *
- * CC sources for the shapes below:
+ * 折叠态下每个工具调用只占一行：`⏺ 工具名(参数摘要)  结果摘要`，由结果槽渲染，
+ * 调用槽读到认领标记后退让成 0 行（宿主对空文本返回 []，不残留空行）。宽度在
+ * render(width) 里才知道，所以整行按可视列截断，绝不折行。流式期间同样只有一
+ * 行：调用头的 `（N 行）` 计数承担进度反馈。
+ *
+ * ctrl+o 展开回到 CC 形态：`⏺` 调用头 + `⎿` 结果体（bash 输出预览、write/edit
+ * diff 卡、完整报错原文）。分组只读调用由 grouping.ts 折成一行摘要。
+ *
+ * CC sources for the expanded shapes:
  * - Call row: [dot][bold name][(detail)] (AssistantToolUseMessage)
  * - Dot state: blinking dim while running, green success, red error
  *   (ToolUseLoader, 600ms blink)
- * - Bash detail: 2 lines / 160 chars (BashTool/UI)
+ * - Bash detail: 160 visible columns on one row — CC's 2-line budget is
+ *   dropped here because the collapsed row must never wrap
  * - Bash result: status line only when there is no output (or on failure);
  *   no output → dim "(No output)"
  * - Result preview budget is in VISUAL rows (post-wrap), head-first, with a
@@ -18,8 +24,7 @@
  *   `rows × wrapWidth × 4` before wrapping (terminal.ts renderTruncatedContent).
  *   Streaming keeps a 5-row TAIL window instead (ShellProgressMessage).
  * - Edit/Write stat: "Added N lines, Removed M lines", numbers bold
- * - Read/Grep collapsed: "Read N lines" / "Found N files", numbers bold
- * - Write new file: "Wrote N lines to <path>" + first 10 lines highlighted
+ * - Read/Grep stat: "Read N lines" / "Found N files", numbers bold
  * - Write's userFacingName is always "Write"
  */
 
@@ -73,9 +78,11 @@ import {
 	TOOL_TRUNCATED_SUFFIX,
 	toolExitCode,
 	toolLiveLineCount,
+	toolStatBash,
 	toolStatEntries,
 	toolStatFiles,
 	toolStatFoundFiles,
+	toolStatLines,
 	toolStatRead,
 	toolStatWrote,
 } from "../messages.js";
@@ -96,7 +103,6 @@ import {
 	shikiThemeForPalette,
 	shouldUseSplit,
 	warmDiffHighlight,
-	warmHighlightCache,
 } from "./diff.js";
 import {
 	armBlink,
@@ -118,12 +124,11 @@ const BLACK_CIRCLE = process.platform === "darwin" ? "⏺" : "●";
 const RESULT_LEAD = `  ⎿  `;
 const RESULT_INDENT = " ".repeat(RESULT_LEAD.length);
 
-// CC BashTool/UI: command header budget.
-const MAX_COMMAND_DISPLAY_LINES = 2;
+// CC BashTool/UI: command header budget. 行数预算取 1（见 truncateCommand）。
 const MAX_COMMAND_DISPLAY_CHARS = 160;
 
-// CC FileWriteTool/UI: new-file preview lines.
-const WRITE_PREVIEW_LINES = 10;
+// 折叠行里错误原文的上限：整段 stderr 压平后截到这么多码元，完整文本留给 ctrl+o。
+const MAX_ROW_TAIL_CHARS = 200;
 
 // Cap the pre-write snapshot read: the write old-content path does a raw
 // readFileSync with no ceiling, and parseDiff intermediates on a huge file are
@@ -133,8 +138,8 @@ const MAX_DIFF_FILE_BYTES = 1_048_576; // 1 MiB
 // not keep one old-file copy per toolCallId forever.
 const MAX_WRITE_SNAPSHOTS = 64;
 
-// CC terminal.ts MAX_LINES_TO_SHOW = 3. The collapsed preview budget counts
-// visual rows, head-first.
+// CC terminal.ts MAX_LINES_TO_SHOW = 3. 折叠态已不再吃这个预算（一次调用只有
+// 一行），它现在只约束 ctrl+o 展开后的组内成员预览：按可视行计，head-first。
 const PREVIEW_LINES = 3;
 // extra detail ≈ CC's verbose: effectively no truncation, bounded only by pi's
 // own 2000-row/50KB tool-layer truncation.
@@ -176,24 +181,16 @@ function shortPath(cwd: string, filePath: string): string {
 	return home ? filePath.replace(home, "~") : filePath;
 }
 
-/** CC BashTool/UI — truncate to 2 lines, then 160 visible columns, with an
- *  ellipsis. Slicing by width, not code units, keeps CJK headers short and
- *  never splits a grapheme. */
+/**
+ * CC BashTool/UI 的单行版：命令先压成一个可视行，再按 160 显示列截断。
+ * 按列而不是码元切，中文摘要才不会翻倍超宽，也不会拆裂字素。CC 原本允许
+ * 2 行，这里必须压成 1 行——折叠态的整行不能折行。
+ */
 function truncateCommand(command: string): string {
-	const lines = command.split("\n");
-	const needsLineTruncation = lines.length > MAX_COMMAND_DISPLAY_LINES;
-	const needsCharTruncation = visibleWidth(command) > MAX_COMMAND_DISPLAY_CHARS;
-	if (!needsLineTruncation && !needsCharTruncation) return command;
-	let truncated = command;
-	if (needsLineTruncation) {
-		truncated = lines.slice(0, MAX_COMMAND_DISPLAY_LINES).join("\n");
-	}
-	truncated = truncated.trim();
-	if (visibleWidth(truncated) > MAX_COMMAND_DISPLAY_CHARS) {
-		// width-aware, grapheme-safe; ellipsis counts toward the budget.
-		return truncateToWidth(truncated, MAX_COMMAND_DISPLAY_CHARS, "…");
-	}
-	return `${truncated}…`;
+	const flat = command.replace(/\s+/g, " ").trim();
+	if (visibleWidth(flat) <= MAX_COMMAND_DISPLAY_CHARS) return flat;
+	// width-aware, grapheme-safe; ellipsis counts toward the budget.
+	return truncateToWidth(flat, MAX_COMMAND_DISPLAY_CHARS, "…");
 }
 
 function summarizeText(text: string, max = 60): string {
@@ -550,12 +547,6 @@ function withResultLead(theme: Theme, text: string): string {
 	return `${lead}${text}`;
 }
 
-/** Prefix a multi-line body with the `⎿  ` lead, continuation lines indented
- *  to column 5 (CC MessageResponse: the whole response shares one gutter). */
-function leadBody(theme: Theme, body: string): string {
-	return `${theme.fg("dim", RESULT_LEAD)}${indentResultBody(body)}`;
-}
-
 /** Indent continuation lines to align after the `⎿  ` lead. */
 function indentResultBody(text: string): string {
 	return text
@@ -715,6 +706,160 @@ function liveLineCountTrailing(ctx: RenderContext, theme: Theme): string {
 }
 
 // ---------------------------------------------------------------------------
+// One-line mode: a collapsed tool call occupies exactly one visual row
+// ---------------------------------------------------------------------------
+
+/**
+ * 承载折叠行的组件。`Text` 会 word-wrap、`CachedTextComponent` 会按 `⎿` 悬挂缩进
+ * 折行，两者都可能把长命令/长路径推成两行，所以整行只能在这里按 width 截断。
+ */
+class OneLineComponent implements Component {
+	private build: (width: number) => string = () => "";
+	private key = "";
+	private cachedWidth = -1;
+	private cachedLines: string[] | undefined;
+	/** `key` 覆盖全部输入（含主题名）；不变时同一宽度的缓存跨帧存活。 */
+	setBuild(key: string, build: (width: number) => string): void {
+		this.build = build;
+		if (this.key === key) return;
+		this.key = key;
+		this.invalidate();
+	}
+	render(width: number): string[] {
+		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
+		const line = this.build(Math.max(1, Math.floor(width)));
+		this.cachedWidth = width;
+		// 一行是硬约定：build 只准返回单行，这里也只可能交回 0 或 1 行。
+		this.cachedLines = line === "" ? [] : [line];
+		return this.cachedLines;
+	}
+	invalidate(): void {
+		this.cachedWidth = -1;
+		this.cachedLines = undefined;
+	}
+}
+
+function oneLine(last: unknown, key: string, build: (width: number) => string): OneLineComponent {
+	// 与 cachedText 同款 instanceof 守卫：ctrl+o 会在同一槽位换组件类型。
+	const c = last instanceof OneLineComponent ? last : new OneLineComponent();
+	c.setBuild(key, build);
+	return c;
+}
+
+/** 拼 `⏺ 工具名(参数摘要)  结果摘要`，并按可用列截到一行。 */
+function oneLineHeader(width: number, dot: string, label: string, summary: string, tail: string): string {
+	const head = `${dot} ${label}`;
+	const join = (sum: string, tl: string): string => {
+		let line = head;
+		if (sum) line += `(${sum})`;
+		if (tl) line += `  ${tl}`;
+		return line;
+	};
+	const full = join(summary, tail);
+	if (visibleWidth(full) <= width) return full;
+	// 结果摘要（行数、退出码、报错原因）才是这一行要传达的信息，先砍参数摘要。
+	const tailCost = tail ? 2 + visibleWidth(tail) : 0;
+	const sumBudget = width - visibleWidth(head) - 2 - tailCost;
+	if (summary && sumBudget >= 6) {
+		const cut = join(truncateToWidth(summary, sumBudget, "…"), tail);
+		if (visibleWidth(cut) <= width) return cut;
+	}
+	return truncateToWidth(full, width, "…");
+}
+
+/**
+ * 结果槽认领这一行时写进 renderer state 的标记。宿主 call/result 两个渲染槽共享
+ * 同一个 state 对象，按 toolCallId 天然隔离（见 tool-execution.js 的 rendererState）。
+ */
+const ROW_OWNER_KEY = "_oneLineRow";
+
+/** 折叠态且结果槽已接管这一行 → 调用槽必须渲染 0 行。 */
+function resultOwnsRow(ctx: RenderContext): boolean {
+	return !ctx.expanded && typeof (ctx.state as Record<string, unknown>)[ROW_OWNER_KEY] === "string";
+}
+
+/**
+ * 结果槽声明这一行归它。宿主每轮先 renderCall 再 renderResult，所以结果刚到达的
+ * 那一帧调用头先画了一行，需要重绘一次让调用槽退让。同一 key 不再重绘——
+ * ctx.invalidate() 会重跑两个渲染器，没守卫就是自循环（_wwkDone 那条注释写的就
+ * 是这个坑）。
+ */
+function claimRow(ctx: RenderContext, key: string): void {
+	const st = ctx.state as Record<string, unknown>;
+	if (st[ROW_OWNER_KEY] === key) return;
+	st[ROW_OWNER_KEY] = key;
+	// 必须推到微任务：同步 invalidate 会重入 updateDisplay，而宿主是在同一个容器上
+	// 接着 addChild 的，外层那次 resultRenderer 的返回值会在重入之后追加一份，同一行
+	// 被画两遍。微任务在当前同步栈清空后才跑，那一帧已经结束。
+	queueMicrotask(() => ctx.invalidate());
+}
+
+/** 折叠行：`⏺` 状态点 + 工具名 + 参数摘要 + 结果摘要，合成一行。 */
+function collapsedRow(
+	ctx: RenderContext,
+	theme: Theme,
+	label: string,
+	summary: string,
+	tail: string,
+): OneLineComponent {
+	const dot = statusDot(ctx, theme);
+	const key = `${theme.name}\u0000${dot}\u0000${label}\u0000${summary}\u0000${tail}`;
+	claimRow(ctx, key);
+	return oneLine(ctx.lastComponent, key, (width) => oneLineHeader(width, dot, theme.bold(label), summary, tail));
+}
+
+/**
+ * 分组 leader 的渲染结果：折叠相位是一行摘要（按列截断，不能带 `⎿` 悬挂缩进），
+ * 预览相位仍是多行块（继续走 cachedText）。
+ */
+function groupComponent(ctx: RenderContext, theme: Theme, grouped: string): Component {
+	if (getGroupRenderInfo(ctx.toolCallId, ctx.expanded)?.phase !== "collapsed") {
+		return cachedText(ctx.lastComponent, grouped);
+	}
+	return oneLine(ctx.lastComponent, `${theme.name}\u0000group\u0000${grouped}`, (width) =>
+		visibleWidth(grouped) > width ? truncateToWidth(grouped, width, "…") : grouped,
+	);
+}
+
+/** 展开态错误全文压成一行摘要，与折叠行共用同一截断规则。 */
+function flattenError(text: string): string {
+	return summarizeText(text, MAX_ROW_TAIL_CHARS);
+}
+
+// --- 参数摘要：调用头与折叠行都读同一份，避免两处形态漂移 ---
+
+/** `shortPath(args.path)`，read/write/edit 共用。 */
+function summaryPath(ctx: RenderContext, args: unknown): string {
+	return shortPath(ctx.cwd, String((args as { path?: string } | undefined)?.path ?? ""));
+}
+
+/** ls 的摘要：缺省路径是当前目录。 */
+function summaryLs(ctx: RenderContext, args: unknown): string {
+	return shortPath(ctx.cwd, String((args as { path?: string } | undefined)?.path ?? "."));
+}
+
+/** bash 的摘要：命令压成单行。 */
+function summaryBash(args: unknown): string {
+	return truncateCommand(String((args as { command?: string } | undefined)?.command ?? ""));
+}
+
+/** grep 的摘要：CC 形态 `模式："foo"，路径："src"`。 */
+function summaryGrep(args: unknown): string {
+	let summary = callSummaryPattern(String((args as { pattern?: string } | undefined)?.pattern ?? ""));
+	const path = (args as { path?: string } | undefined)?.path;
+	if (path) summary += callSummaryPath(String(path));
+	return summary;
+}
+
+/** find 的摘要：CC 形态 `"*.ts" 在 src`。 */
+function summaryFind(args: unknown): string {
+	let summary = `"${summarizeText(String((args as { pattern?: string } | undefined)?.pattern ?? ""), 40)}"`;
+	const path = (args as { path?: string } | undefined)?.path;
+	if (path) summary += callSummaryInPath(String(path));
+	return summary;
+}
+
+// ---------------------------------------------------------------------------
 // Group-aware render slots
 // ---------------------------------------------------------------------------
 
@@ -838,25 +983,36 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
-			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			const summary = shortPath(c.cwd, String(args?.path ?? ""));
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			// 折叠态这一行归结果槽（它带得上结果摘要），调用头让位成 0 行。
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
+			const summary = summaryPath(c, args);
 			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_READ, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_READ)));
-			// CC FileReadTool: red error text on failure.
+			const summary = summaryPath(c, c.args);
+			if (isPartial) {
+				// 折叠态只留调用头那一行（状态点正在闪），进度文本不占第二行。
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_READ)))
+					: makeText(c.lastComponent, "");
+			}
+			// CC FileReadTool: red error text on failure. 折叠时错误文本并进同一行，
+			// 全文留给 ctrl+o。
 			if (c.isError) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_READ)),
-				);
+				const msg = resultText(result) || TOOL_ERR_READ;
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", msg)))
+					: collapsedRow(c, theme, TOOL_LABEL_READ, summary, theme.fg("error", flattenError(msg)));
 			}
 			// Image results carry no text (CC: "[Image data detected and sent to Claude]").
 			if (resultHasImage(result) && !resultText(result)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_IMAGE_DETECTED)));
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_IMAGE_DETECTED)))
+					: collapsedRow(c, theme, TOOL_LABEL_READ, summary, theme.fg("dim", TOOL_IMAGE_DETECTED));
 			}
 			const content = resultText(result);
 			// pi appends a continuation notice when a user-supplied `limit` stopped
@@ -874,7 +1030,12 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const stat = toolStatRead(theme.bold(String(total)));
 			let text = stat;
 			if (details?.truncation?.truncated) text += theme.fg("warning", TOOL_TRUNCATED_SUFFIX);
-			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, text));
+			if (!expanded) {
+				// 头部已经说了「读取」，行内摘要只留量词，不重复动词。
+				let tail = toolStatLines(theme.bold(String(total)));
+				if (details?.truncation?.truncated) tail += theme.fg("warning", TOOL_TRUNCATED_SUFFIX);
+				return collapsedRow(c, theme, TOOL_LABEL_READ, summary, tail);
+			}
 			const lines = visibleContent.split("\n");
 			return expandedStatBody(c, theme, `read\u0000${text}`, text, lines);
 		},
@@ -906,8 +1067,11 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
-			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			const summary = truncateCommand(String(args?.command ?? ""));
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			// 折叠态这一行归结果槽，调用头让位；流式期间结果槽不占行，靠下面的
+			// live 计数在头部行里报进度。
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
+			const summary = summaryBash(args);
 			const header = toolHeader(TOOL_LABEL_BASH, summary, theme, statusDot(c, theme));
 			return makeText(c.lastComponent, header + liveLineCountTrailing(c, theme));
 		},
@@ -916,18 +1080,21 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			const output = resultText(result);
+			const summary = summaryBash(c.args);
 
 			// Live preview while streaming: CC ShellProgressMessage keeps a fixed 5-row
 			// TAIL window — tailing is the point while output is still arriving. Only
-			// the completed view flips to head-first.
+			// the completed view flips to head-first. 折叠态不画输出：调用头的
+			// `（N 行）` 就是进度，计数仍要算出来写进 state。
 			if (isPartial) {
-				// CC verbose streams the whole text too; only the non-verbose path keeps
-				// the 5-row tail window. extra detail matches that (head-first, full
-				// text) with MAX_RENDER_LINES as a visual-row ceiling.
 				const collected = extraDetail
 					? collectNonEmptyLines(output)
 					: collectNonEmptyLines(output, STREAM_PREVIEW_ROWS);
 				setLiveLineCount(c, collected.total);
+				if (!expanded) return makeText(c.lastComponent, "");
+				// CC verbose streams the whole text too; only the non-verbose path keeps
+				// the 5-row tail window. extra detail matches that (head-first, full
+				// text) with MAX_RENDER_LINES as a visual-row ceiling.
 				if (collected.total === 0) {
 					return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_BASH)));
 				}
@@ -974,12 +1141,14 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 				const status = failed
 					? theme.fg("error", exitCode !== null ? toolExitCode(exitCode) : TOOL_ERR_GENERIC)
 					: theme.fg("dim", TOOL_NO_OUTPUT);
-				return cachedText(c.lastComponent, withResultLead(theme, status));
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, status))
+					: collapsedRow(c, theme, TOOL_LABEL_BASH, summary, status);
 			}
 
-			// Completed with output — CC OutputLine → renderTruncatedContent:
-			// head-first visual rows + `… +N lines (ctrl+o to expand)`. Expanded skips
-			// truncation (CC `shouldShowFull`).
+			// Completed with output — 折叠态只报行数，正文不进这一行；展开态才按
+			// CC OutputLine → renderTruncatedContent 画 head-first 可视行 +
+			// `… 还有 N 行`（CC `shouldShowFull` 跳过截断）。
 			const status = failed ? theme.fg("error", exitCode !== null ? toolExitCode(exitCode) : TOOL_ERR_GENERIC) : "";
 			if (expanded) {
 				// pi already caps bash stdout at 2000 lines / 50KB, but a minified line
@@ -1000,13 +1169,10 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 					return status ? `${status}\n${body}` : body;
 				});
 			}
-			const key = `collapsed\u0000${failed}\u0000${exitCode}\u0000${previewLimit()}\u0000${output}`;
-			return widthBudgetedBody(c.lastComponent, theme, key, (contentWidth) => {
-				const body = renderTruncatedContent(collected.lines.join("\n"), contentWidth, previewLimit(), theme, (l) =>
-					theme.fg("dim", l),
-				);
-				return status ? `${status}\n${body}` : body;
-			});
+			// 折叠行：`⏺ 执行(cmd)  12 行输出`，失败时带上退出码并染成错误色。
+			const rowStat = toolStatBash(theme.bold(String(collected.total)), exitCode);
+			const rowTail = failed ? theme.fg("error", rowStat) : theme.fg("dim", rowStat);
+			return collapsedRow(c, theme, TOOL_LABEL_BASH, summary, rowTail);
 		},
 	});
 
@@ -1027,34 +1193,41 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
-			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			// CC GrepTool: `模式："foo"，路径："src"`, pattern untruncated.
-			let summary = callSummaryPattern(String(args?.pattern ?? ""));
-			if (args?.path) summary += callSummaryPath(String(args.path));
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
+			// CC GrepTool: `模式："foo"，路径："src"`。展开态不截断；折叠行按宽度让位。
+			const summary = summaryGrep(args);
 			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_SEARCH, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_SEARCH)));
+			const summary = summaryGrep(c.args);
+			if (isPartial) {
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_SEARCH)))
+					: makeText(c.lastComponent, "");
+			}
 			if (c.isError) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_SEARCH)),
-				);
+				const msg = resultText(result) || TOOL_ERR_SEARCH;
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", msg)))
+					: collapsedRow(c, theme, TOOL_LABEL_SEARCH, summary, theme.fg("error", flattenError(msg)));
 			}
 			// Drop the `[N matches limit reached…]` trailer before counting, or every
 			// at-limit stat is one file too high.
 			const raw = stripNoticesTrailer(resultText(result));
 			if (!raw || isEmptySentinel(raw)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_GREP)));
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_GREP)))
+					: collapsedRow(c, theme, TOOL_LABEL_SEARCH, summary, theme.fg("muted", TOOL_EMPTY_GREP));
 			}
 			const matches = raw.split("\n").filter((l) => l.trim().length > 0);
 			// CC GrepTool: "Found N files" (N = unique files, bold).
 			const files = countGrepFiles(matches);
 			const stat = toolStatFoundFiles(theme.bold(String(files)));
-			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, stat));
+			if (!expanded) return collapsedRow(c, theme, TOOL_LABEL_SEARCH, summary, stat);
 			return expandedStatBody(c, theme, `grep\u0000${stat}`, stat, matches);
 		},
 	});
@@ -1076,30 +1249,37 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
-			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			let summary = `"${summarizeText(String(args?.pattern ?? ""), 40)}"`;
-			if (args?.path) summary += callSummaryInPath(String(args.path));
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
+			const summary = summaryFind(args);
 			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_FIND, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_FIND)));
+			const summary = summaryFind(c.args);
+			if (isPartial) {
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_FIND)))
+					: makeText(c.lastComponent, "");
+			}
 			if (c.isError) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_FIND)),
-				);
+				const msg = resultText(result) || TOOL_ERR_FIND;
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", msg)))
+					: collapsedRow(c, theme, TOOL_LABEL_FIND, summary, theme.fg("error", flattenError(msg)));
 			}
 			// The `[N results limit reached…]` trailer is not a file list entry.
 			const raw = stripNoticesTrailer(resultText(result));
 			if (!raw || isEmptySentinel(raw)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_FIND)));
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_FIND)))
+					: collapsedRow(c, theme, TOOL_LABEL_FIND, summary, theme.fg("muted", TOOL_EMPTY_FIND));
 			}
 			const items = raw.split("\n").filter((l) => l.trim().length > 0);
 			const stat = toolStatFiles(theme.bold(String(items.length)));
-			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, stat));
+			if (!expanded) return collapsedRow(c, theme, TOOL_LABEL_FIND, summary, stat);
 			return expandedStatBody(c, theme, `find\u0000${stat}`, stat, items);
 		},
 	});
@@ -1121,29 +1301,37 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
-			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			const summary = shortPath(c.cwd, String(args?.path ?? "."));
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
+			const summary = summaryLs(c, args);
 			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_LIST, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_LIST)));
+			const summary = summaryLs(c, c.args);
+			if (isPartial) {
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_LIST)))
+					: makeText(c.lastComponent, "");
+			}
 			if (c.isError) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_LIST)),
-				);
+				const msg = resultText(result) || TOOL_ERR_LIST;
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", msg)))
+					: collapsedRow(c, theme, TOOL_LABEL_LIST, summary, theme.fg("error", flattenError(msg)));
 			}
 			// The `[N entries limit reached…]` trailer is not a directory entry.
 			const raw = stripNoticesTrailer(resultText(result));
 			if (!raw || isEmptySentinel(raw)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_LS)));
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_LS)))
+					: collapsedRow(c, theme, TOOL_LABEL_LIST, summary, theme.fg("muted", TOOL_EMPTY_LS));
 			}
 			const items = raw.split("\n").filter((l) => l.trim().length > 0);
 			const stat = toolStatEntries(theme.bold(String(items.length)));
-			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, stat));
+			if (!expanded) return collapsedRow(c, theme, TOOL_LABEL_LIST, summary, stat);
 			return expandedStatBody(c, theme, `ls\u0000${stat}`, stat, items);
 		},
 	});
@@ -1218,7 +1406,9 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
-			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			// 折叠态这一行归结果槽（它带得上增删统计），调用头让位成 0 行。
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
 			// CC's transcript header verb is Create for a new file and Update for an
 			// overwrite (not the tool's userFacingName "Write"). Use the execute-time
 			// snapshot when available; before execute, probe existsSync once per path —
@@ -1248,7 +1438,11 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_WRITE)));
+			if (isPartial) {
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_WRITE)))
+					: makeText(c.lastComponent, "");
+			}
 
 			// Three states: true = overwrite (diff), false = new file (preview),
 			// undefined = snapshot lost (resume/compaction) — degrade to the stat line
@@ -1257,20 +1451,35 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const existed = existedEntry === true;
 			const old = existed ? (writeOldContent.get(c.toolCallId) ?? "") : "";
 
-			if (c.isError) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_GENERIC)),
-				);
-			}
-
 			const wargs = c.args as { path?: string; content?: string } | undefined;
 			const fp = String(wargs?.path ?? "");
 			const content = String(wargs?.content ?? "");
+			const summary = shortPath(c.cwd, fp);
+
+			if (c.isError) {
+				// 折叠时错误文本并进同一行，全文留给 ctrl+o。
+				const msg = resultText(result) || TOOL_ERR_GENERIC;
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", msg)))
+					: collapsedRow(c, theme, TOOL_LABEL_WRITE, summary, theme.fg("error", flattenError(msg)));
+			}
+
+			// 折叠态一次 write 只占一行：`⏺ 新建/更新(path)  N 行`，覆盖时是增删统计。
+			// diff 正文不进这一行，所以只为拿量词才算快照与 diff。
+			if (!expanded) {
+				const label = existedEntry === undefined ? TOOL_LABEL_WRITE : existed ? TOOL_LABEL_UPDATE : TOOL_LABEL_CREATE;
+				if (existedEntry === undefined || writeOversize.has(c.toolCallId)) {
+					return collapsedRow(c, theme, label, summary, toolStatLines(theme.bold(String(countLines(content)))));
+				}
+				setDiffPalette(getPalette(theme));
+				const rowDiff = parseDiff(old, content);
+				const rowStat = renderDiffStatLine(rowDiff.added, rowDiff.removed) || TOOL_STAT_WRITTEN;
+				return collapsedRow(c, theme, label, summary, `${rowStat} ${italic(theme.fg("dim", HINT_CTRL_O_EXPAND))}`);
+			}
 
 			if (existedEntry === undefined) {
 				const lineCount = countLines(content);
-				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(shortPath(c.cwd, fp)));
+				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(summary));
 				return cachedText(c.lastComponent, withResultLead(theme, head));
 			}
 
@@ -1278,7 +1487,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// count, matching CC's "Wrote N lines to <path>".
 			if (writeOversize.has(c.toolCallId)) {
 				const lineCount = countLines(content);
-				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(shortPath(c.cwd, fp)));
+				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(summary));
 				return cachedText(c.lastComponent, withResultLead(theme, head));
 			}
 
@@ -1288,36 +1497,6 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const lang = diffLanguage(fp);
 			const stat = renderDiffStatLine(diff.added, diff.removed);
 			const key = `write:${c.toolCallId}:${old.length}:${content.length}:${expanded ? 1 : 0}`;
-
-			// New file: CC FileWriteTool — `Wrote N lines to <path>`, first 10 lines
-			// highlighted, `… +N lines`, ctrl+o hint.
-			if (!existed && !expanded) {
-				const lineCount = countLines(content);
-				const shown = (content.endsWith("\n") ? content.slice(0, -1) : content)
-					.split("\n")
-					.slice(0, WRITE_PREVIEW_LINES);
-				const plusLines = lineCount - WRITE_PREVIEW_LINES;
-				const hl = shikiHighlighter(shikiThemeForPalette(palette));
-				let body = hl(shown.join("\n"), lang)?.join("\n") ?? shown.map((l) => theme.fg("dim", l || " ")).join("\n");
-				if (plusLines > 0) {
-					body += `\n${theme.fg("muted", moreLines(plusLines))}`;
-				}
-				body += `\n${italic(theme.fg("dim", HINT_CTRL_O_EXPAND))}`;
-				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(shortPath(c.cwd, fp)));
-				// Warm shiki asynchronously and re-render with highlight when ready.
-				// Attach .then(invalidate) only once per key: c.invalidate() re-runs
-				// renderResult, which would attach another .then and form a microtask
-				// self-loop that freezes the TUI. `key` alone is not enough because pi
-				// re-runs renderResult on the same key every frame, so track it in state.
-				if (c.state._wwkDone !== key) {
-					c.state._wwkDone = key;
-					void warmHighlightCache(shown.join("\n"), lang, shikiThemeForPalette(palette)).then(() => {
-						if (c.state._wwkDone !== key) return;
-						c.invalidate();
-					});
-				}
-				return cachedText(c.lastComponent, leadBody(theme, `${head}\n${body}`));
-			}
 
 			// Existing file (or expanded new file): diff card. CC puts stat and diff
 			// body in one MessageResponse — body indents to column 5.
@@ -1382,6 +1561,8 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
+			// 折叠态这一行归结果槽，调用头让位成 0 行。
+			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
 			const fp = String(args?.path ?? "");
 			// CC's edit header verb is Update (FileEditTool userFacingName), never
 			// "Edit". Just the path, no edits-count suffix.
@@ -1390,16 +1571,21 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_EDIT)));
-			if (c.isError) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_GENERIC)),
-				);
+			if (isPartial) {
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_EDIT)))
+					: makeText(c.lastComponent, "");
 			}
 
 			const eargs = c.args as { path?: string; edits?: Array<{ oldText: string; newText: string }> } | undefined;
 			const fp = String(eargs?.path ?? "");
+			if (c.isError) {
+				// 折叠时错误文本并进同一行：失败原因不能被折叠掉。
+				const msg = resultText(result) || TOOL_ERR_GENERIC;
+				return expanded
+					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", msg)))
+					: collapsedRow(c, theme, TOOL_LABEL_UPDATE, shortPath(c.cwd, fp), theme.fg("error", flattenError(msg)));
+			}
 			const edits = eargs?.edits ?? [];
 			const palette = getPalette(theme);
 			setDiffPalette(palette);
@@ -1413,6 +1599,17 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const diff = patchDiff ?? parseDiff(oldCombined, newCombined);
 			const lang = diffLanguage(fp);
 			const stat = renderDiffStatLine(diff.added, diff.removed);
+			// 折叠态只占一行：`⏺ 更新(path)  新增 N 行，删除 M 行`，diff 正文留给 ctrl+o。
+			if (!expanded) {
+				const rowStat = stat || TOOL_STAT_APPLIED;
+				return collapsedRow(
+					c,
+					theme,
+					TOOL_LABEL_UPDATE,
+					shortPath(c.cwd, fp),
+					`${rowStat} ${italic(theme.fg("dim", HINT_CTRL_O_EXPAND))}`,
+				);
+			}
 			const key = `edit:${c.toolCallId}:${fp}:${patchDiff ? `p${details!.patch!.length}` : `e${edits.length}:${oldCombined.length}:${newCombined.length}`}:${expanded ? 1 : 0}`;
 
 			// CC FileEditToolUpdatedMessage: stat + StructuredDiffList in one

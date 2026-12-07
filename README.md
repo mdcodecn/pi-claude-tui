@@ -74,7 +74,7 @@ Both ship as truecolor hex values; pi downconverts them on 256-color terminals. 
 | Turn footer    | `✻ Worked for 12s` once per request (sub-second requests are skipped), persisted across reload and resume.                                                                                                                                                                               |
 | Thinking       | Collapsed by default with no transcript row, like CC; `alt+t` expands. Its traces are the spinner byline and the collapsed tool-group summary.                                                                                                                                           |
 | Prompt editor  | CC's `❯` pointer in the editor gutter, recolored with bash mode.                                                                                                                                                                                                                         |
-| Tool rendering | CC-style call rows, grouped consecutive read-only calls with `⎿` continuations, `ctrl+o` previews, and syntax-highlighted diffs (shiki).                                                                                                                                                 |
+| Tool rendering | One row per tool call while collapsed: `⏺ name(detail)  result stat`, grouped read-only calls on a single summary row; `ctrl+o` reveals the CC-style `⎿` body — output previews, syntax-highlighted diffs (shiki), full error text.                                                      |
 
 ### Commands and shortcuts
 
@@ -86,7 +86,7 @@ Both ship as truecolor hex values; pi downconverts them on 256-color terminals. 
 | `/cc-spinner` | Print the spinner configuration.                                                            |
 | `alt+t`       | Toggle CC-style thinking visibility.                                                        |
 
-`detail` is this package's equivalent of CC verbose: previews run to pi's full tool-output cap instead of a few rows, and the status line shows a `detail` segment. It has no keyboard shortcut, matching CC, so it cannot be toggled by accident.
+`detail` is this package's equivalent of CC verbose, and since a collapsed call is a single row it only applies once you expand with `ctrl+o`: previews run to pi's full tool-output cap instead of a few rows, and the status line shows a `detail` segment. It has no keyboard shortcut, matching CC, so it cannot be toggled by accident.
 
 ## Configuration
 

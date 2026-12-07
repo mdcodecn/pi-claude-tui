@@ -888,10 +888,10 @@ function hintLineFor(g: GroupInfo, theme: Theme, displayPath: (p: string) => str
 			}
 		}
 	}
-	// CC indents continuation lines to column 5 (2 lead + ⎿ + 2 gap) so a
-	// multi-line command hint reads as one block, not column-0 ragged lines.
-	const body = st.displayed.split("\n").join("\n     ");
-	return st.displayed !== undefined ? `\n  ${theme.fg("dim", `⎿  ${body}`)}` : "";
+	// 折叠组只占一行：hint 只能并到摘要末尾。先把多行命令压成一个可视行，超宽的
+	// 部分交给 OneLineComponent 按列截断（见 builtins.ts 的 groupComponent）。
+	const body = st.displayed !== undefined ? st.displayed.replace(/\s+/g, " ").trim() : "";
+	return body ? ` ${theme.fg("dim", body)}` : "";
 }
 
 /** The collapsed summary row (dsh-tui CollapsedGroupComponent). */

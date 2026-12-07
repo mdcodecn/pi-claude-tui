@@ -264,7 +264,7 @@ export function registerCommands(pi: ExtensionAPI): void {
 				writeSettingsKey(SETTINGS_KEY_CONTEXT_BAR, mode);
 			};
 
-			// 模式值 bar/text/off 属命令参数，只在显示这一步转成中文。
+			// 模式值 bar/text/percent/off 属命令参数，只在显示这一步转成中文。
 			const meterStateText = (): string => {
 				const mode = getContextBarMode();
 				const widthSuffix =
@@ -279,17 +279,19 @@ export function registerCommands(pi: ExtensionAPI): void {
 				return;
 			}
 
-			// `percent` is the friendlier alias for the old text read-out.
+			// percent 是独立模式（只显示百分比），不再是 text 的别名。
 			if (sub === "bar" || sub === "text" || sub === "percent" || sub === "off") {
-				const mode: ContextBarMode = sub === "percent" ? "text" : sub;
-				applyMode(mode);
+				applyMode(sub);
 				if (ctx.hasUI) ctx.ui.notify(`${CMD_CONTEXT_HEAD}${contextModeLabel(getContextBarMode())}`, "info");
 				return;
 			}
 
 			if (sub === "toggle") {
 				const current = getContextBarMode();
-				const next = current === "bar" ? "text" : current === "text" ? "off" : "bar";
+				// 轮转顺序：进度条 → 纯文本 → 仅百分比 → 关闭 → 进度条。
+				const order = CONTEXT_BAR_MODES;
+				const idx = order.indexOf(current);
+				const next = order[(idx + 1) % order.length] ?? current;
 				applyMode(next);
 				if (ctx.hasUI) ctx.ui.notify(`${CMD_CONTEXT_HEAD}${contextModeLabel(next)}`, "info");
 				return;

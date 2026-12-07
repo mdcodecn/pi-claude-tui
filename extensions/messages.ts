@@ -371,7 +371,7 @@ export const THINKING_SHORTCUT_DESC = "切换思考块显示（CC 风格）";
 /** 命令面板描述。命令名本身保持英文，翻译会破坏可用性。 */
 export const CMD_DESC_TOOLS = "控制 CC 工具界面：分组、额外详情";
 export const CMD_DESC_THEME = "选择 Claude Code 主题";
-export const CMD_DESC_CONTEXT = "上下文计量：bar | text | off，宽度 N";
+export const CMD_DESC_CONTEXT = "上下文计量：bar | text | percent | off，宽度 N";
 export const CMD_DESC_SPINNER = "查看 CC 加载动画配置";
 
 /** 开关状态显示值（持久化与参数解析仍用 "on"/"off"）。 */
@@ -417,16 +417,17 @@ export function themeNowNotice(name: string): string {
 	return `当前主题：${name}`;
 }
 
-/** /cc-context 状态与提示。模式值 bar/text/off 是命令参数，显示时另做映射。 */
+/** /cc-context 状态与提示。模式值 bar/text/percent/off 是命令参数，显示时另做映射。 */
 export const CMD_CONTEXT_HEAD = "上下文计量：";
 export const CMD_CONTEXT_WIDTH_HEAD = "（宽度 ";
 export const CMD_CONTEXT_WIDTH_TAIL = "）";
-export const CMD_CONTEXT_USAGE_BAR = "  /cc-context bar | text | off";
+export const CMD_CONTEXT_USAGE_BAR = "  /cc-context bar | text | percent | off";
 export const CMD_CONTEXT_USAGE_WIDTH = "  /cc-context width 4-40";
 
 const CONTEXT_MODE_LABELS: Record<string, string> = {
 	bar: "进度条",
 	text: "纯文本",
+	percent: "仅百分比",
 	off: "关闭",
 };
 
@@ -518,6 +519,15 @@ export function toolStatEntries(boldCount: string): string {
 
 export function toolStatLines(boldCount: string): string {
 	return `${boldCount} 行`;
+}
+
+/**
+ * bash 折叠行的结果摘要。数量片段由调用方着色后传入；失败时带上退出码，
+ * 输出正文留给 ctrl+o。
+ */
+export function toolStatBash(boldCount: string, exitCode: number | null): string {
+	const stat = `${boldCount} 行输出`;
+	return exitCode !== null ? `${toolExitCode(exitCode)}，${stat}` : stat;
 }
 
 /** 流式期间挂在调用头尾的行数：`（3 行）`。 */

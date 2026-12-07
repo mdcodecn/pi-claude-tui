@@ -13,6 +13,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { isExtraDetail } from "./commands.js";
 import { getContextBarMode, getContextBarWidth, onContextBarChange, renderContextSegment } from "./context-bar.js";
+import {
+	STATUS_DETAIL_BADGE,
+	STATUS_NO_MODEL,
+	STATUS_THINKING_BADGE,
+	statusSessionTotals,
+	thinkingLevelLabel,
+	UNIT_HOUR,
+	UNIT_MINUTE,
+	UNIT_SECOND,
+} from "./messages.js";
 import { bold, resolveThemePalette } from "./palette.js";
 import { piCoralTeal, statusPainter } from "./status-colors.js";
 
@@ -35,15 +45,15 @@ interface AssistantUsage {
 	usage: { cost: { total: number } };
 }
 
-/** <60s "Ns", <1h "Mm Ss", else "Hh Mm Ss". */
+/** <60秒 "N秒"，<1小时 "M分S秒"，其余 "H小时M分S秒"。 */
 function formatDuration(ms: number): string {
 	const totalSec = Math.floor(ms / 1000);
-	if (totalSec < 60) return `${totalSec}s`;
+	if (totalSec < 60) return `${totalSec}${UNIT_SECOND}`;
 	const hours = Math.floor(totalSec / 3600);
 	const mins = Math.floor((totalSec % 3600) / 60);
 	const secs = totalSec % 60;
-	if (hours < 1) return `${mins}m ${secs}s`;
-	return `${hours}h ${mins}m ${secs}s`;
+	if (hours < 1) return `${mins}${UNIT_MINUTE}${secs}${UNIT_SECOND}`;
+	return `${hours}${UNIT_HOUR}${mins}${UNIT_MINUTE}${secs}${UNIT_SECOND}`;
 }
 
 export function registerStatusLine(pi: ExtensionAPI): void {
@@ -116,7 +126,7 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 				},
 				invalidate() {},
 				render(width: number): string[] {
-					const model = ctx.model?.id ?? "no-model";
+					const model = ctx.model?.id ?? STATUS_NO_MODEL;
 					// Thinking level rides next to the model like pi's own footer: only for
 					// reasoning models, and "off" is shown rather than hidden so the current
 					// mode is never ambiguous. Read it from pi, not `ctx` — the context
@@ -162,8 +172,10 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						const parts: string[] = [bold(tint(piCoralTeal.semantic.model)(model))];
 						if (withThinking && thinking !== undefined) {
 							// `thinking` stays quiet; the level itself carries the teal accent.
-							const level = thinking === "off" ? muted("off") : tint(piCoralTeal.accent.teal)(thinking);
-							parts.push(`${tint(piCoralTeal.accent.dimTeal)("thinking")} ${level}`);
+							// level 是宿主值（off/low/medium/high），只在显示这一步转成中文。
+							const label = thinkingLevelLabel(thinking);
+							const level = thinking === "off" ? muted(label) : tint(piCoralTeal.accent.teal)(label);
+							parts.push(`${tint(piCoralTeal.accent.dimTeal)(STATUS_THINKING_BADGE)} ${level}`);
 						}
 						if (withCwd) parts.push(muted(cwd));
 						if (withBranch && branch) parts.push(tint(piCoralTeal.semantic.branch)(`⎇ ${branch}`));
@@ -173,13 +185,13 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						// completes.
 						if (turns > 0) {
 							const total = formatDuration(Date.now() - sessionStartMs);
-							parts.push(muted(`${total} · ${turns} ${turns === 1 ? "turn" : "turns"}`));
+							parts.push(muted(statusSessionTotals(total, turns)));
 						}
 						// extra detail (≈ CC verbose) can flood the screen with thousands of lines
 						// per frame, so the status line must show it; otherwise the user cannot tell
 						// where the flood comes from. CC has no verbose segment here — this is ours,
 						// kept on the quiet dim-teal accent because the ladder hues mean "act".
-						if (isExtraDetail()) parts.push(tint(piCoralTeal.accent.dimTeal)("detail"));
+						if (isExtraDetail()) parts.push(tint(piCoralTeal.accent.dimTeal)(STATUS_DETAIL_BADGE));
 
 						return parts.join(separator(" · "));
 					};

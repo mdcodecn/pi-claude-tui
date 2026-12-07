@@ -12,6 +12,21 @@
  * mid-session theme switch is picked up immediately and we own every color span.
  */
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+	SPINNER_FALLBACK_VERB,
+	SPINNER_THINKING,
+	SPINNER_THINKING_ALMOST_DONE,
+	SPINNER_THINKING_MORE,
+	SPINNER_THINKING_SOME_MORE,
+	SPINNER_VERBS_ZH,
+	spinnerEffortSuffix,
+	spinnerThoughtFor,
+	spinnerTokens,
+	UNIT_HOUR,
+	UNIT_MINUTE,
+	UNIT_SECOND,
+} from "./messages.js";
 import { fg as paletteFg, resolvePalette } from "./palette.js";
 
 // CC Spinner/utils.ts getDefaultCharacters(): Ghostty renders ✽ slightly offset,
@@ -31,199 +46,8 @@ const TICK_MS = 50;
 // CC's non-requesting glimmer cadence.
 const GLIMMER_MS = 200;
 
-// CC spinnerVerbs.ts SPINNER_VERBS, full list.
-const VERBS = [
-	"Accomplishing",
-	"Actioning",
-	"Actualizing",
-	"Architecting",
-	"Baking",
-	"Beaming",
-	"Beboppin'",
-	"Befuddling",
-	"Billowing",
-	"Blanching",
-	"Bloviating",
-	"Boogieing",
-	"Boondoggling",
-	"Booping",
-	"Bootstrapping",
-	"Brewing",
-	"Bunning",
-	"Burrowing",
-	"Calculating",
-	"Canoodling",
-	"Caramelizing",
-	"Cascading",
-	"Catapulting",
-	"Cerebrating",
-	"Channeling",
-	"Channelling",
-	"Choreographing",
-	"Churning",
-	"Clauding",
-	"Coalescing",
-	"Cogitating",
-	"Combobulating",
-	"Composing",
-	"Computing",
-	"Concocting",
-	"Considering",
-	"Contemplating",
-	"Cooking",
-	"Crafting",
-	"Creating",
-	"Crunching",
-	"Crystallizing",
-	"Cultivating",
-	"Deciphering",
-	"Deliberating",
-	"Determining",
-	"Dilly-dallying",
-	"Discombobulating",
-	"Doing",
-	"Doodling",
-	"Drizzling",
-	"Ebbing",
-	"Effecting",
-	"Elucidating",
-	"Embellishing",
-	"Enchanting",
-	"Envisioning",
-	"Evaporating",
-	"Fermenting",
-	"Fiddle-faddling",
-	"Finagling",
-	"Flambéing",
-	"Flibbertigibbeting",
-	"Flowing",
-	"Flummoxing",
-	"Fluttering",
-	"Forging",
-	"Forming",
-	"Frolicking",
-	"Frosting",
-	"Gallivanting",
-	"Galloping",
-	"Garnishing",
-	"Generating",
-	"Gesticulating",
-	"Germinating",
-	"Gitifying",
-	"Grooving",
-	"Gusting",
-	"Harmonizing",
-	"Hashing",
-	"Hatching",
-	"Herding",
-	"Honking",
-	"Hullaballooing",
-	"Hyperspacing",
-	"Ideating",
-	"Imagining",
-	"Improvising",
-	"Incubating",
-	"Inferring",
-	"Infusing",
-	"Ionizing",
-	"Jitterbugging",
-	"Julienning",
-	"Kneading",
-	"Leavening",
-	"Levitating",
-	"Lollygagging",
-	"Manifesting",
-	"Marinating",
-	"Meandering",
-	"Metamorphosing",
-	"Misting",
-	"Moonwalking",
-	"Moseying",
-	"Mulling",
-	"Mustering",
-	"Musing",
-	"Nebulizing",
-	"Nesting",
-	"Newspapering",
-	"Noodling",
-	"Nucleating",
-	"Orbiting",
-	"Orchestrating",
-	"Osmosing",
-	"Perambulating",
-	"Percolating",
-	"Perusing",
-	"Philosophising",
-	"Photosynthesizing",
-	"Pollinating",
-	"Pondering",
-	"Pontificating",
-	"Pouncing",
-	"Precipitating",
-	"Prestidigitating",
-	"Processing",
-	"Proofing",
-	"Propagating",
-	"Puttering",
-	"Puzzling",
-	"Quantumizing",
-	"Razzle-dazzling",
-	"Razzmatazzing",
-	"Recombobulating",
-	"Reticulating",
-	"Roosting",
-	"Ruminating",
-	"Sautéing",
-	"Scampering",
-	"Schlepping",
-	"Scurrying",
-	"Seasoning",
-	"Shenaniganing",
-	"Shimmying",
-	"Simmering",
-	"Skedaddling",
-	"Sketching",
-	"Slithering",
-	"Smooshing",
-	"Sock-hopping",
-	"Spelunking",
-	"Spinning",
-	"Sprouting",
-	"Stewing",
-	"Sublimating",
-	"Swirling",
-	"Swooping",
-	"Symbioting",
-	"Synthesizing",
-	"Tempering",
-	"Thinking",
-	"Thundering",
-	"Tinkering",
-	"Tomfoolering",
-	"Topsy-turvying",
-	"Transfiguring",
-	"Transmuting",
-	"Twisting",
-	"Undulating",
-	"Unfurling",
-	"Unravelling",
-	"Vibing",
-	"Waddling",
-	"Wandering",
-	"Warping",
-	"Whatchamacalliting",
-	"Whirlpooling",
-	"Whirring",
-	"Whisking",
-	"Wibbling",
-	"Working",
-	"Wrangling",
-	"Zesting",
-	"Zigzagging",
-] as const;
-
 function sampleVerb(): string {
-	return VERBS[Math.floor(Math.random() * VERBS.length)] ?? "Working";
+	return SPINNER_VERBS_ZH[Math.floor(Math.random() * SPINNER_VERBS_ZH.length)] ?? SPINNER_FALLBACK_VERB;
 }
 
 /** The active turn's spinner verb (used when other modules restore the working message). */
@@ -274,30 +98,30 @@ export function formatTokenCount(n: number): string {
 	return `${Math.round(n / 1000)}k`;
 }
 
-/** Elapsed time for the spinner byline: 12s / 1m 5s / 1h 2m 3s. */
+/** Elapsed time for the spinner byline: 12秒 / 1分5秒 / 1小时2分3秒。 */
 export function formatElapsed(ms: number): string {
 	const total = Math.max(0, Math.floor(ms / 1000));
 	const h = Math.floor(total / 3600);
 	const m = Math.floor((total % 3600) / 60);
 	const s = total % 60;
-	if (h > 0) return `${h}h ${m}m ${s}s`;
-	if (m > 0) return `${m}m ${s}s`;
-	return `${s}s`;
-}
-
-/** Visible width of a plain (ANSI-free) verb/label. */
-function plainWidth(s: string): number {
-	return [...s].length;
+	if (h > 0) return `${h}${UNIT_HOUR}${m}${UNIT_MINUTE}${s}${UNIT_SECOND}`;
+	if (m > 0) return `${m}${UNIT_MINUTE}${s}${UNIT_SECOND}`;
+	return `${s}${UNIT_SECOND}`;
 }
 
 /**
  * The glimmer-swept verb. CC GlimmerMessage: characters within ±1 of
  * `glimmerIndex` (a visual column sweeping right→left) get the shimmer color,
  * the rest the base accent. Offscreen means the whole message is base-colored.
+ *
+ * 扫光按终端列推进：中文一字占 2 列，按字符数推进会和调用方按列算出的
+ * glimmerIndex 口径不一致，导致高光只覆盖词的前半段。
  */
 export function glimmerMessage(message: string, glimmerIndex: number, paint: SpinnerPaint): string {
 	const chars = [...message];
-	const messageWidth = chars.length;
+	const widths = chars.map((ch) => visibleWidth(ch));
+	let messageWidth = 0;
+	for (const w of widths) messageWidth += w;
 	const shimmerStart = glimmerIndex - 1;
 	const shimmerEnd = glimmerIndex + 1;
 	if (shimmerStart >= messageWidth || shimmerEnd < 0) return paint.accent(message);
@@ -307,11 +131,13 @@ export function glimmerMessage(message: string, glimmerIndex: number, paint: Spi
 	let shim = "";
 	let after = "";
 	let col = 0;
-	for (const ch of chars) {
-		if (col + 1 <= clampedStart) before += ch;
+	for (let i = 0; i < chars.length; i++) {
+		const ch = chars[i] as string;
+		const w = widths[i] as number;
+		if (col + w <= clampedStart) before += ch;
 		else if (col > shimmerEnd) after += ch;
 		else shim += ch;
-		col += 1;
+		col += w;
 	}
 	return (before ? paint.accent(before) : "") + (shim ? paint.shimmer(shim) : "") + (after ? paint.accent(after) : "");
 }
@@ -340,10 +166,10 @@ function thinkingGlowPaint(timeMs: number): (s: string) => string {
  * token budget, which pi does not expose.
  */
 export function thinkingWording(blockElapsedMs: number): string {
-	if (blockElapsedMs >= 120_000) return "almost done thinking";
-	if (blockElapsedMs >= 60_000) return "thinking some more";
-	if (blockElapsedMs >= 30_000) return "thinking more";
-	return "thinking";
+	if (blockElapsedMs >= 120_000) return SPINNER_THINKING_ALMOST_DONE;
+	if (blockElapsedMs >= 60_000) return SPINNER_THINKING_SOME_MORE;
+	if (blockElapsedMs >= 30_000) return SPINNER_THINKING_MORE;
+	return SPINNER_THINKING;
 }
 
 /**
@@ -361,7 +187,7 @@ export function thinkingWording(blockElapsedMs: number): string {
  */
 export function buildSpinnerLine(state: SpinnerFrameState, paint: SpinnerPaint): string {
 	const message = `${state.verb}…`;
-	const messageWidth = plainWidth(message);
+	const messageWidth = visibleWidth(message);
 	const frame = Math.floor(state.timeMs / FRAME_MS) % SPINNER.length;
 	const glyph = paint.accent(SPINNER[frame] ?? "✻");
 
@@ -379,27 +205,27 @@ export function buildSpinnerLine(state: SpinnerFrameState, paint: SpinnerPaint):
 		status === "thinking"
 			? `${thinkingWording(state.thinkingElapsedMs ?? 0)}${effortSuffix}`
 			: typeof status === "number"
-				? `thought for ${Math.max(1, Math.round(status / 1000))}s`
+				? spinnerThoughtFor(Math.max(1, Math.round(status / 1000)))
 				: null;
 
 	const timerText = formatElapsed(state.timeMs);
-	const tokensText = state.tokens && state.tokens > 0 ? `↓ ${formatTokenCount(state.tokens)} tokens` : null;
+	const tokensText = state.tokens && state.tokens > 0 ? spinnerTokens(formatTokenCount(state.tokens)) : null;
 
 	// Progressive width gating (CC): `2 + messageWidth` = glyph+space+verb; CC
 	// reserves 5 more for parens/margin. SEP is " · ".
 	const SEP = 3;
 	const availableSpace = state.columns - (2 + messageWidth) - 5;
-	let thinkingWidth = thinkingText ? plainWidth(thinkingText) : 0;
+	let thinkingWidth = thinkingText ? visibleWidth(thinkingText) : 0;
 	let showThinking = thinkingText !== null && availableSpace > thinkingWidth;
-	if (!showThinking && status === "thinking" && effortSuffix && availableSpace > plainWidth("thinking")) {
-		thinkingText = "thinking";
-		thinkingWidth = plainWidth(thinkingText);
+	if (!showThinking && status === "thinking" && effortSuffix && availableSpace > visibleWidth(SPINNER_THINKING)) {
+		thinkingText = SPINNER_THINKING;
+		thinkingWidth = visibleWidth(thinkingText);
 		showThinking = true;
 	}
 	const usedAfterThinking = showThinking ? thinkingWidth + SEP : 0;
-	const showTimer = availableSpace > usedAfterThinking + plainWidth(timerText);
-	const usedAfterTimer = usedAfterThinking + (showTimer ? plainWidth(timerText) + SEP : 0);
-	const showTokens = tokensText !== null && availableSpace > usedAfterTimer + plainWidth(tokensText);
+	const showTimer = availableSpace > usedAfterThinking + visibleWidth(timerText);
+	const usedAfterTimer = usedAfterThinking + (showTimer ? visibleWidth(timerText) + SEP : 0);
+	const showTokens = tokensText !== null && availableSpace > usedAfterTimer + visibleWidth(tokensText);
 
 	const thinkingPaint = status === "thinking" ? thinkingGlowPaint(state.timeMs) : paint.dim;
 	const parts: string[] = [];
@@ -425,7 +251,7 @@ export function buildSpinnerLine(state: SpinnerFrameState, paint: SpinnerPaint):
  *  pi always has a thinking level; off/none map to "". */
 function effortSuffixFor(level: string | undefined): string {
 	if (!level || level === "none" || level === "off") return "";
-	return ` with ${level} effort`;
+	return spinnerEffortSuffix(level);
 }
 
 export function registerSpinner(pi: ExtensionAPI): void {

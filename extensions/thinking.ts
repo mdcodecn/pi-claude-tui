@@ -26,9 +26,9 @@
  * belongs to spinner.ts.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { THINKING_SHORTCUT_DESC, THINKING_TITLE, thinkingToggleNotice } from "./messages.js";
 import { dim, italic } from "./palette.js";
 
-const THINKING_TITLE = "∴ Thinking…";
 /** Kept empty: CC has no collapsed-thinking line (see header). */
 const HIDDEN_LABEL_THINKING = "";
 
@@ -77,7 +77,7 @@ export function registerThinking(pi: ExtensionAPI): void {
 		} catch {
 			/* best-effort */
 		}
-		ctx.ui.notify(`Thinking: ${thinkingExpanded ? "expanded" : "hidden"}`, "info");
+		ctx.ui.notify(thinkingToggleNotice(thinkingExpanded), "info");
 	};
 	// Key choice: ctrl+t is app.thinking.toggle, which the host reserves for itself
 	// and rejects for extensions; ctrl+shift+t loses to @juicesharp/rpiv-todo.
@@ -85,7 +85,7 @@ export function registerThinking(pi: ExtensionAPI): void {
 	// own ctrl+t still flips hideThinkingBlock — with our empty label that only
 	// adds a blank row, and pressing it again undoes it.
 	pi.registerShortcut("alt+t", {
-		description: "Toggle thinking visibility (CC-style)",
+		description: THINKING_SHORTCUT_DESC,
 		handler: toggle,
 	});
 

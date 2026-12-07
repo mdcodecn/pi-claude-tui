@@ -4,6 +4,23 @@
  * detection, collapsedSummary) are verbatim; the node-list group builder is
  * replaced by the event-driven tracker in grouping.ts.
  */
+import {
+	COLLAPSE_JOINER,
+	collapseBashRan,
+	collapseBashRunning,
+	collapseList,
+	collapseMcpQueried,
+	collapseMcpQueriedTimes,
+	collapseMcpQuerying,
+	collapseMcpQueryingTimes,
+	collapseRead,
+	collapseSearch,
+	collapseThinking,
+	TOOL_LABEL_MCP,
+	UNIT_HOUR,
+	UNIT_MINUTE,
+	UNIT_SECOND,
+} from "../messages.js";
 
 // Shell words that make a command a search.
 const BASH_SEARCH_COMMANDS = new Set(["find", "grep", "rg", "ag", "ack", "locate", "which", "whereis"]);
@@ -367,10 +384,8 @@ export interface CollapsedGroup {
 // dsh-tui COLLAPSE_THINKING_MIN_MS.
 export const COLLAPSE_THINKING_MIN_MS = 1_000;
 
-// dsh-tui i18n/messages.ts collapse.* strings (English).
-function plural(count: number, one: string, other: string): string {
-	return count === 1 ? one : other;
-}
+// dsh-tui i18n/messages.ts collapse.* strings：中文表在 ../messages.js。
+// 原先这里的 plural(count, one, other) 随英文单复数一起去掉了，中文量词固定。
 
 // The thinking duration is a settled accumulator, attributed when the thinking
 // span closes (before the group's tools start). CC v2.1.234 folds it into the
@@ -382,7 +397,7 @@ export function groupThinkingMs(group: CollapsedGroup): number {
 
 function formatDuration(ms: number): string {
 	const elapsed = Math.max(0, ms);
-	if (elapsed < 60_000) return `${Math.floor(elapsed / 1000)}s`;
+	if (elapsed < 60_000) return `${Math.floor(elapsed / 1000)}${UNIT_SECOND}`;
 	let seconds = Math.round((elapsed % 60_000) / 1000);
 	let minutes = Math.floor((elapsed % 3_600_000) / 60_000);
 	let hours = Math.floor(elapsed / 3_600_000);
@@ -394,7 +409,9 @@ function formatDuration(ms: number): string {
 		minutes = 0;
 		hours += 1;
 	}
-	return hours > 0 ? `${hours}h ${minutes}m ${seconds}s` : `${minutes}m ${seconds}s`;
+	return hours > 0
+		? `${hours}${UNIT_HOUR}${minutes}${UNIT_MINUTE}${seconds}${UNIT_SECOND}`
+		: `${minutes}${UNIT_MINUTE}${seconds}${UNIT_SECOND}`;
 }
 
 /**
@@ -407,57 +424,48 @@ function formatDuration(ms: number): string {
 export function collapsedSummary(group: CollapsedGroup, styleCount?: (count: number) => string): string {
 	const n = (count: number): string => (styleCount ? styleCount(count) : String(count));
 	const parts: string[] = [];
-	// Tense follows the group's ACTIVE window (present until the whole generation
-	// run settles, through thinking pauses between batches), not just whether a
-	// member is mid-flight — a tool does not flip the line to past tense the moment
-	// it finishes.
-	const phase = group.active ? "active" : "settled";
+	// 时态跟随组的 ACTIVE 窗口（整轮生成落定前都是进行式，跨批次间的思考暂停），
+	// 不是单个工具是否刚结束——一个工具跑完不会立刻把整行翻成过去式。
+	const active = group.active;
 	const fragment = (kind: "search" | "read" | "list", count: number): void => {
-		const text =
+		parts.push(
 			kind === "search"
-				? plural(count, `searching for ${n(count)} pattern`, `searching for ${n(count)} patterns`)
+				? collapseSearch(n(count), active)
 				: kind === "read"
-					? plural(count, `reading ${n(count)} file`, `reading ${n(count)} files`)
-					: plural(count, `listing ${n(count)} directory`, `listing ${n(count)} directories`);
-		const settled =
-			kind === "search"
-				? plural(count, `searched for ${n(count)} pattern`, `searched for ${n(count)} patterns`)
-				: kind === "read"
-					? plural(count, `read ${n(count)} file`, `read ${n(count)} files`)
-					: plural(count, `listed ${n(count)} directory`, `listed ${n(count)} directories`);
-		parts.push(phase === "active" ? text : settled);
+					? collapseRead(n(count), active)
+					: collapseList(n(count), active),
+		);
 	};
 	// CC folds the thinking duration into the collapsed group line, same
 	// active/settled tense as the search/read fragments.
 	const thinking = groupThinkingMs(group);
 	if (thinking >= COLLAPSE_THINKING_MIN_MS) {
-		parts.push(
-			phase === "active" ? `thinking for ${formatDuration(thinking)}` : `thought for ${formatDuration(thinking)}`,
-		);
+		parts.push(collapseThinking(formatDuration(thinking), active));
 	}
 	if (group.searchCount > 0) fragment("search", group.searchCount);
 	if (group.readCount > 0) fragment("read", group.readCount);
 	if (group.listCount > 0) fragment("list", group.listCount);
 	if (group.mcpCallCount > 0) {
-		const server = group.mcpServers.length > 0 ? group.mcpServers.join(", ") : "MCP";
-		const active = plural(
-			group.mcpCallCount,
-			`querying ${server}`,
-			`querying ${server} ${n(group.mcpCallCount)} times`,
+		const server = group.mcpServers.length > 0 ? group.mcpServers.join(", ") : TOOL_LABEL_MCP;
+		// 单次查询不报次数，多次才带「N 次」，与英文表同形。
+		parts.push(
+			group.mcpCallCount === 1
+				? active
+					? collapseMcpQuerying(server)
+					: collapseMcpQueried(server)
+				: active
+					? collapseMcpQueryingTimes(server, n(group.mcpCallCount))
+					: collapseMcpQueriedTimes(server, n(group.mcpCallCount)),
 		);
-		const settled = plural(group.mcpCallCount, `queried ${server}`, `queried ${server} ${n(group.mcpCallCount)} times`);
-		parts.push(phase === "active" ? active : settled);
 	}
 	// CC counts bash last (and gates it on fullscreen); pi has no fullscreen, so
 	// every grouped bash call counts.
 	if (group.bashCount > 0) {
-		const noun = plural(group.bashCount, "bash command", "bash commands");
-		parts.push(`${phase === "active" ? "running" : "ran"} ${n(group.bashCount)} ${noun}`);
+		parts.push(active ? collapseBashRunning(n(group.bashCount)) : collapseBashRan(n(group.bashCount)));
 	}
-	const text = parts.join(", ");
-	// CC capitalizes the first fragment ('Read 3 files, searched for…').
-	const capped = text.length > 0 ? text.charAt(0).toUpperCase() + text.slice(1) : text;
-	return group.active ? `${capped}…` : capped;
+	// 中文没有首字母大写形态，原先的 capped 处理随之去掉。
+	const text = parts.join(COLLAPSE_JOINER);
+	return group.active ? `${text}…` : text;
 }
 
 /** dsh-tui formatCollapseHint: cap the hint at 300 chars. */

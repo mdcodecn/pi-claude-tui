@@ -13,6 +13,7 @@
  * Layout: pure builders first (cells, thresholds, formatting), then the mode
  * state that /cc-context writes and status-line.ts reads.
  */
+import { CONTEXT_LABEL, CONTEXT_UNKNOWN } from "./messages.js";
 
 /**
  * Fill color tier, four steps: green while there is headroom, amber from 50%,
@@ -125,10 +126,10 @@ export interface ContextMeterInput {
 export function renderContextSegment(input: ContextMeterInput, paint: ContextPaint): string | null {
 	if (input.mode === "off") return null;
 	if (input.tokens === undefined) return null;
-	const label = paint.label("ctx");
+	const label = paint.label(CONTEXT_LABEL);
 	// null = pi has no trustworthy estimate (right after compaction); NaN/Infinity
 	// can only come from a broken usage payload — both read as "unknown".
-	if (input.tokens === null || !Number.isFinite(input.tokens)) return `${label} ${paint.dim("?")}`;
+	if (input.tokens === null || !Number.isFinite(input.tokens)) return `${label} ${paint.dim(CONTEXT_UNKNOWN)}`;
 	if (input.tokens <= 0) return null;
 	// No window: the model advertises none, so there is no denominator for a meter
 	// or a percentage — fall back to the absolute count.

@@ -5,27 +5,28 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import {
+	normalizeTurnVerb,
+	TURN_COMPLETION_VERBS_ZH,
+	TURN_DEFAULT_VERB,
+	turnFooterPhrase,
+	UNIT_HOUR,
+	UNIT_MINUTE,
+	UNIT_SECOND,
+} from "./messages.js";
 
 // CC's past-tense turn verbs (dsh-tui transcript.ts TURN_COMPLETION_VERBS).
-const TURN_COMPLETION_VERBS = [
-	"Baked",
-	"Brewed",
-	"Churned",
-	"Cogitated",
-	"Cooked",
-	"Crunched",
-	"Sautéed",
-	"Worked",
-] as const;
+// 中文表在 messages.ts：过去时不靠词形变化，由 turnFooterPhrase 里的「了」承担。
+const TURN_COMPLETION_VERBS = TURN_COMPLETION_VERBS_ZH;
 
 // CC v2.1.234 prints the footer for every request, so the old 30s threshold is
 // gone. Only sub-second turns are skipped: a "0s" footer is noise CC never shows.
 const TURN_FOOTER_MIN_MS = 1_000;
 
-// `45s`, `1m 23s`, `2h 5m 1s` (dsh-tui formatTurnDuration).
+// `45秒`, `1分23秒`, `2小时5分1秒` (dsh-tui formatTurnDuration).
 export function formatTurnDuration(ms: number): string {
 	const elapsed = Math.max(0, ms);
-	if (elapsed < 60_000) return `${Math.floor(elapsed / 1000)}s`;
+	if (elapsed < 60_000) return `${Math.floor(elapsed / 1000)}${UNIT_SECOND}`;
 	let seconds = Math.round((elapsed % 60_000) / 1000);
 	let minutes = Math.floor((elapsed % 3_600_000) / 60_000);
 	let hours = Math.floor(elapsed / 3_600_000);
@@ -37,11 +38,13 @@ export function formatTurnDuration(ms: number): string {
 		minutes = 0;
 		hours += 1;
 	}
-	return hours > 0 ? `${hours}h ${minutes}m ${seconds}s` : `${minutes}m ${seconds}s`;
+	return hours > 0
+		? `${hours}${UNIT_HOUR}${minutes}${UNIT_MINUTE}${seconds}${UNIT_SECOND}`
+		: `${minutes}${UNIT_MINUTE}${seconds}${UNIT_SECOND}`;
 }
 
 function sampleTurnVerb(): string {
-	return TURN_COMPLETION_VERBS[Math.floor(Math.random() * TURN_COMPLETION_VERBS.length)] ?? "Worked";
+	return TURN_COMPLETION_VERBS[Math.floor(Math.random() * TURN_COMPLETION_VERBS.length)] ?? TURN_DEFAULT_VERB;
 }
 
 interface TurnFooterData {
@@ -78,9 +81,12 @@ export function registerTurnFooter(pi: ExtensionAPI): void {
 	});
 
 	pi.registerEntryRenderer<TurnFooterData>("cc-turn-footer", (entry, _options, theme) => {
-		const data = entry.data ?? { ms: 0, verb: "Worked" };
+		const data = entry.data ?? { ms: 0, verb: TURN_DEFAULT_VERB };
 		// One leading space puts the ✻ in the same column as the assistant bullet
 		// (dsh-tui GUTTER).
-		return new Text(theme.fg("dim", ` ✻ ${data.verb} for ${formatTurnDuration(data.ms)}`), 0, 0);
+		// verb 是持久化进会话历史的：旧会话存的是英文动词，拼进中文语序读不通，
+		// 只影响历史回显，不回写数据。
+		const phrase = turnFooterPhrase(normalizeTurnVerb(data.verb), formatTurnDuration(data.ms));
+		return new Text(theme.fg("dim", ` ${phrase}`), 0, 0);
 	});
 }

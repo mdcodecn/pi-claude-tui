@@ -9,6 +9,19 @@
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { diffWordsWithSpace, structuredPatch } from "diff";
 import {
+	DIFF_HEADER_NEW,
+	DIFF_HEADER_OLD,
+	DIFF_NO_CHANGES,
+	DIFF_STAT_JOINER,
+	diffHintLong,
+	diffHintMedium,
+	diffHintShort,
+	diffHunks,
+	diffStatAdded,
+	diffStatRemoved,
+	HINT_CTRL_O_TOGGLE,
+} from "../messages.js";
+import {
 	BG_DEFAULT,
 	bgAnsi,
 	bold,
@@ -326,7 +339,7 @@ export function summarizeDiff(p: ResolvedPalette, added: number, removed: number
 	const parts: string[] = [];
 	if (added > 0) parts.push(`${s.FG_ADD}+${added}${D_RST}`);
 	if (removed > 0) parts.push(`${s.FG_DEL}-${removed}${D_RST}`);
-	if (parts.length === 0) return `${s.FG_DIM}no changes${D_RST}`;
+	if (parts.length === 0) return `${s.FG_DIM}${DIFF_NO_CHANGES}${D_RST}`;
 	const bar = renderDiffStatBar(p, added, removed, width);
 	return bar === "" ? parts.join(" ") : `${parts.join(" ")} ${bar}`;
 }
@@ -342,7 +355,7 @@ export function diffSummaryWithMeta(
 	const s = diffSgr(p);
 	const base = summarizeDiff(p, added, removed, width);
 	const extras: string[] = [];
-	if (hunks > 0) extras.push(`${s.FG_DIM}${hunks} hunk${hunks === 1 ? "" : "s"}${D_RST}`);
+	if (hunks > 0) extras.push(`${s.FG_DIM}${diffHunks(hunks)}${D_RST}`);
 	if (mode !== "") extras.push(`${s.FG_DIM}${mode}${D_RST}`);
 	return extras.length > 0 ? `${base} ${s.FG_DIM}•${D_RST} ${extras.join(` ${s.FG_DIM}•${D_RST} `)}` : base;
 }
@@ -354,28 +367,24 @@ export function diffSummaryWithMeta(
  */
 export function renderDiffStatLine(added: number, removed: number): string {
 	const parts: string[] = [];
-	if (added > 0) parts.push(`Added ${bold(String(added))} ${added === 1 ? "line" : "lines"}`);
-	if (removed > 0) {
-		parts.push(
-			`${added > 0 ? ", " : ""}${added === 0 ? "R" : "r"}emoved ${bold(String(removed))} ${removed === 1 ? "line" : "lines"}`,
-		);
-	}
-	return parts.join("");
+	if (added > 0) parts.push(diffStatAdded(bold(String(added))));
+	if (removed > 0) parts.push(diffStatRemoved(bold(String(removed))));
+	// 原先靠 `${added === 0 ? "R" : "r"}emoved` 拼首字母大小写，中文无此形态，
+	// 改成固定量词后用连接符拼接。
+	return parts.join(DIFF_STAT_JOINER);
 }
 
 export function collapsedDiffHint(
 	remainingLines: number,
 	hiddenHunks: number,
 	width = 80,
-	toggleHint = "ctrl+o to toggle",
+	toggleHint = HINT_CTRL_O_TOGGLE,
 ): string {
-	// Singular when the count is 1.
-	const lineWord = remainingLines === 1 ? "line" : "lines";
-	const hunkWord = hiddenHunks === 1 ? "hunk" : "hunks";
+	// 三档降级：终端容不下长句就逐档缩短，最后只剩一个省略号。
 	const candidates = [
-		`… (${remainingLines} more diff ${lineWord}${hiddenHunks > 0 ? ` • ${hiddenHunks} more ${hunkWord}` : ""} • ${toggleHint})`,
-		`… (${remainingLines} more ${lineWord}${hiddenHunks > 0 ? ` • ${hiddenHunks} ${hunkWord}` : ""})`,
-		`… (+${remainingLines}${hiddenHunks > 0 ? ` • +${hiddenHunks}h` : ""})`,
+		diffHintLong(remainingLines, hiddenHunks, toggleHint),
+		diffHintMedium(remainingLines, hiddenHunks),
+		diffHintShort(remainingLines, hiddenHunks),
 		"…",
 	];
 	for (const candidate of candidates) {
@@ -1018,8 +1027,15 @@ export function renderSplit(
 	};
 
 	const out: string[] = [];
-	const headerOld = `${s.BG_BASE}${" ".repeat(Math.max(0, numberWidth - 2))}${s.FG_DEL}${D_DIM}old${D_RST}`;
-	const headerNew = `${s.BG_BASE}${" ".repeat(Math.max(0, numberWidth - 2))}${s.FG_ADD}${D_DIM}new${D_RST}`;
+	// 表头左半段必须恰好 half 列，下面代码行的 │ / 虚线行的 ┊ 才能同列。
+	// 原 "old"/"new" 占 3 列是 (numberWidth - 2) 补白反推的前提；中文「旧」「新」
+	// 只占 2 列，所以按实际列宽补回差额，而不是硬写空格数。
+	const oldLabel = DIFF_HEADER_OLD;
+	const newLabel = DIFF_HEADER_NEW;
+	const labelPad = Math.max(0, 3 - visibleWidth(oldLabel));
+	const headerLeftPad = " ".repeat(Math.max(0, numberWidth - 2 + labelPad));
+	const headerOld = `${s.BG_BASE}${headerLeftPad}${s.FG_DEL}${D_DIM}${oldLabel}${D_RST}`;
+	const headerNew = `${s.BG_BASE}${headerLeftPad}${s.FG_ADD}${D_DIM}${newLabel}${D_RST}`;
 	out.push(
 		`${s.BG_BASE}${headerOld}${" ".repeat(Math.max(0, half - numberWidth - 1))}${s.FG_RULE}┊${D_RST}${headerNew}`,
 	);

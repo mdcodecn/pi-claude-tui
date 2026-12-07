@@ -33,6 +33,13 @@ import { basename, dirname } from "node:path";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { DefaultPackageManager, getAgentDir, SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	BANNER_RESUMED_PREFIX,
+	BANNER_SECTION_EXTENSIONS,
+	BANNER_SECTION_SKILLS,
+	BANNER_WELCOME,
+	bannerMoreItems,
+} from "./messages.js";
 import { fg as paletteFg, resolveThemePalette } from "./palette.js";
 import { tildeHome } from "./status-line.js";
 
@@ -256,7 +263,7 @@ async function discoverResources(cwd: string, projectTrusted: boolean): Promise<
 	}
 }
 
-/** Pack names into comma-separated rows that fit `width`, with a "+N more" tail. */
+/** Pack names into comma-separated rows that fit `width`, with a「+N 项」tail. */
 function packNames(names: readonly string[], width: number, maxRows: number): string[] {
 	if (names.length === 0) return [];
 	const joined = (parts: readonly string[]): string => parts.join(", ");
@@ -276,11 +283,11 @@ function packNames(names: readonly string[], width: number, maxRows: number): st
 	}
 	let hidden = names.length - placed;
 	if (hidden > 0) {
-		while (row.length > 0 && visibleWidth(joined([...row, `+${hidden} more`])) > width) {
+		while (row.length > 0 && visibleWidth(joined([...row, bannerMoreItems(hidden)])) > width) {
 			row.pop();
 			hidden += 1;
 		}
-		row.push(`+${hidden} more`);
+		row.push(bannerMoreItems(hidden));
 	}
 	rows.push(joined(row));
 	return rows;
@@ -343,11 +350,11 @@ export class BannerComponent {
 		return ccAccent(theme)(text);
 	}
 
-	/** The `resumed <id8> · <title>` identity line, or undefined on a fresh session. */
+	/** The `已恢复 <id8> · <title>` identity line, or undefined on a fresh session. */
 	private resumedLine(): string | undefined {
 		if (this.info.resumed === undefined) return undefined;
 		const title = this.info.title();
-		return `resumed ${this.info.resumed}${title ? ` · ${title}` : ""}`;
+		return `${BANNER_RESUMED_PREFIX} ${this.info.resumed}${title ? ` · ${title}` : ""}`;
 	}
 
 	/**
@@ -421,7 +428,7 @@ export class BannerComponent {
 		const accent = ccAccent(theme);
 		const bold = (s: string): string => theme.bold(s);
 
-		const welcome = this.info.welcome ?? "Welcome back!";
+		const welcome = this.info.welcome ?? BANNER_WELCOME;
 		const model = this.info.model() ?? "";
 		const cwd = truncatePath(this.info.cwd, MAX_LEFT_WIDTH - 4);
 		const resumed = this.resumedLine();
@@ -467,14 +474,14 @@ export class BannerComponent {
 		const exts = this.info.extensions ?? [];
 		const skills = this.info.skills ?? [];
 		if (exts.length > 0) {
-			rightRows.push(bold(accent("Extensions")));
+			rightRows.push(bold(accent(BANNER_SECTION_EXTENSIONS)));
 			for (const line of packNames(exts, rightWidth, 2)) {
 				rightRows.push(truncateToWidth(line, rightWidth, ""));
 			}
 		}
 		if (skills.length > 0) {
 			if (rightRows.length > 0) rightRows.push(accent("─".repeat(rightWidth)));
-			rightRows.push(bold(accent("Skills")));
+			rightRows.push(bold(accent(BANNER_SECTION_SKILLS)));
 			for (const line of packNames(skills, rightWidth, SKILLS_MAX_ROWS)) {
 				rightRows.push(truncateToWidth(line, rightWidth, ""));
 			}
@@ -513,7 +520,7 @@ export class BannerComponent {
 		const usable = Math.max(1, width - 2);
 		// dsh-tui: the trailer opens with the welcome line, same source as the
 		// wide/compact tiers.
-		const rows: string[] = [` ${dim(this.info.welcome ?? "Welcome back!")}`];
+		const rows: string[] = [` ${dim(this.info.welcome ?? BANNER_WELCOME)}`];
 		const section = (label: string, names: readonly string[], maxRows: number): void => {
 			if (names.length === 0) return;
 			rows.push("");
@@ -522,8 +529,8 @@ export class BannerComponent {
 				rows.push(` ${dim(truncateToWidth(line, usable, ""))}`);
 			}
 		};
-		section("Extensions", this.info.extensions ?? [], 2);
-		section("Skills", this.info.skills ?? [], SKILLS_MAX_ROWS);
+		section(BANNER_SECTION_EXTENSIONS, this.info.extensions ?? [], 2);
+		section(BANNER_SECTION_SKILLS, this.info.skills ?? [], SKILLS_MAX_ROWS);
 		return rows;
 	}
 
@@ -532,7 +539,7 @@ export class BannerComponent {
 		const accent = ccAccent(theme);
 		const bold = (s: string): string => theme.bold(s);
 
-		const welcome = this.info.welcome ?? "Welcome back!";
+		const welcome = this.info.welcome ?? BANNER_WELCOME;
 		const model = this.info.model() ?? "";
 		const resumed = this.resumedLine();
 
@@ -569,8 +576,8 @@ export class BannerComponent {
 		rows.push(this.border(theme, `╰${"─".repeat(boxWidth - 2)}╯`));
 		// The Extensions/Skills sections survive the narrow tier as one line each,
 		// still grouped by title (`+N more` when a list overflows).
-		rows.push(...this.renderFeedLine(width, theme, "Extensions", this.info.extensions ?? []));
-		rows.push(...this.renderFeedLine(width, theme, "Skills", this.info.skills ?? []));
+		rows.push(...this.renderFeedLine(width, theme, BANNER_SECTION_EXTENSIONS, this.info.extensions ?? []));
+		rows.push(...this.renderFeedLine(width, theme, BANNER_SECTION_SKILLS, this.info.skills ?? []));
 		return rows;
 	}
 
@@ -584,7 +591,7 @@ export class BannerComponent {
 		const accent = ccAccent(theme);
 		const bold = (s: string): string => theme.bold(s);
 		const w = Math.max(1, width);
-		const welcome = this.info.welcome ?? "Welcome back!";
+		const welcome = this.info.welcome ?? BANNER_WELCOME;
 		const model = this.info.model() ?? "";
 		const resumed = this.resumedLine();
 		const cwd = truncatePath(this.info.cwd, w);

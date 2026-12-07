@@ -13,6 +13,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import {
+	callSummaryInPath,
+	HINT_CTRL_O_EXPAND,
+	TOOL_LABEL_BASH,
+	TOOL_LABEL_EDIT,
+	TOOL_LABEL_FIND,
+	TOOL_LABEL_LIST,
+	TOOL_LABEL_MCP,
+	TOOL_LABEL_READ,
+	TOOL_LABEL_SEARCH,
+	TOOL_LABEL_WRITE,
+} from "../messages.js";
 import { bold, dim, fg, italic, type ResolvedPalette } from "../palette.js";
 import {
 	type CollapseClassification,
@@ -903,7 +915,7 @@ export function renderCollapsedSummary(
 	const gutter = !g.active ? "  " : g.failed ? `${dim(fg(palette.cc.error, BLACK_CIRCLE))} ` : blinkGutter();
 	const text = g.active ? summary : theme.fg("dim", summary);
 	// CC CtrlOToExpand: dim "(ctrl+o to expand)", always rendered.
-	const hint = italic(theme.fg("dim", "(ctrl+o to expand)"));
+	const hint = italic(theme.fg("dim", HINT_CTRL_O_EXPAND));
 	const hintLine = hintLineFor(g, theme, displayPath);
 	return `${gutter}${text} ${hint}${hintLine}`;
 }
@@ -945,23 +957,24 @@ function glanceLine(
 function toolLabel(name: string): string {
 	switch (name) {
 		case "read":
-			return "Read";
+			return TOOL_LABEL_READ;
 		case "bash":
-			return "Bash";
+			return TOOL_LABEL_BASH;
 		case "grep":
 			// The standalone row calls this tool "Search" (CC userFacingName), so
 			// the expanded glance line must use the same name.
-			return "Search";
+			return TOOL_LABEL_SEARCH;
 		case "find":
-			return "Find";
+			return TOOL_LABEL_FIND;
 		case "ls":
-			return "List";
+			return TOOL_LABEL_LIST;
 		case "edit":
-			return "Edit";
+			// 沿用 CC 的差异：分组 glance 行说「编辑」，独立的 Edit 头说「更新」。
+			return TOOL_LABEL_EDIT;
 		case "write":
-			return "Write";
+			return TOOL_LABEL_WRITE;
 		default:
-			return name.startsWith("mcp__") ? "MCP" : name;
+			return name.startsWith("mcp__") ? TOOL_LABEL_MCP : name;
 	}
 }
 
@@ -982,7 +995,7 @@ function toolSummary(m: ToolRecord, displayPath: (p: string) => string): string 
 		case "find": {
 			const pattern = typeof args.pattern === "string" ? `"${args.pattern}"` : "";
 			const path = sp(args.path);
-			return path ? `${pattern} in ${path}` : pattern;
+			return path ? `${pattern}${callSummaryInPath(path)}` : pattern;
 		}
 		case "ls":
 			return sp(args.path ?? ".");

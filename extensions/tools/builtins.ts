@@ -37,6 +37,48 @@ import {
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	callSummaryInPath,
+	callSummaryPath,
+	callSummaryPattern,
+	HINT_CTRL_O_EXPAND,
+	moreLines,
+	TOOL_EMPTY_FIND,
+	TOOL_EMPTY_GREP,
+	TOOL_EMPTY_LS,
+	TOOL_ERR_FIND,
+	TOOL_ERR_GENERIC,
+	TOOL_ERR_LIST,
+	TOOL_ERR_READ,
+	TOOL_ERR_SEARCH,
+	TOOL_IMAGE_DETECTED,
+	TOOL_LABEL_BASH,
+	TOOL_LABEL_CREATE,
+	TOOL_LABEL_FIND,
+	TOOL_LABEL_LIST,
+	TOOL_LABEL_READ,
+	TOOL_LABEL_SEARCH,
+	TOOL_LABEL_UPDATE,
+	TOOL_LABEL_WRITE,
+	TOOL_NO_OUTPUT,
+	TOOL_PROGRESS_BASH,
+	TOOL_PROGRESS_EDIT,
+	TOOL_PROGRESS_FIND,
+	TOOL_PROGRESS_LIST,
+	TOOL_PROGRESS_READ,
+	TOOL_PROGRESS_SEARCH,
+	TOOL_PROGRESS_WRITE,
+	TOOL_STAT_APPLIED,
+	TOOL_STAT_WRITTEN,
+	TOOL_TRUNCATED_SUFFIX,
+	toolExitCode,
+	toolLiveLineCount,
+	toolStatEntries,
+	toolStatFiles,
+	toolStatFoundFiles,
+	toolStatRead,
+	toolStatWrote,
+} from "../messages.js";
 import { italic, type ResolvedPalette, resolvePalette } from "../palette.js";
 import {
 	DiffCardComponent,
@@ -156,7 +198,8 @@ function truncateCommand(command: string): string {
 
 function summarizeText(text: string, max = 60): string {
 	const flat = text.replace(/\s+/g, " ").trim();
-	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+	// 按终端列而不是码元截：中文一字占 2 列，按长度算会让摘要翻倍超宽。
+	return visibleWidth(flat) > max ? truncateToWidth(flat, max, "…") : flat;
 }
 
 function resultText(result: unknown): string {
@@ -391,8 +434,8 @@ function renderTruncatedContent(
 	if (estimated > 0) {
 		// `… +N lines` + `(ctrl+o to expand)`. The hint is suppressed inside
 		// nested/virtual lists via expandHint:false.
-		const hint = `… +${estimated} lines`;
-		const suffix = options.expandHint === false ? "" : ` ${italic("(ctrl+o to expand)")}`;
+		const hint = moreLines(estimated);
+		const suffix = options.expandHint === false ? "" : ` ${italic(HINT_CTRL_O_EXPAND)}`;
 		out += `\n${theme.fg("dim", hint)}${suffix}`;
 	}
 	return out;
@@ -668,7 +711,7 @@ function liveLineCountTrailing(ctx: RenderContext, theme: Theme): string {
 	if (!ctx.isPartial) return "";
 	const count = getLiveLineCount(ctx);
 	if (count === undefined) return "";
-	return ` ${theme.fg("muted", `(${count} line${count === 1 ? "" : "s"})`)}`;
+	return ` ${theme.fg("muted", toolLiveLineCount(count))}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -797,26 +840,23 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			const summary = shortPath(c.cwd, String(args?.path ?? ""));
-			return makeText(c.lastComponent, toolHeader("Read", summary, theme, statusDot(c, theme)));
+			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_READ, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Reading…")));
+			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_READ)));
 			// CC FileReadTool: red error text on failure.
 			if (c.isError) {
 				return cachedText(
 					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || "Error reading file")),
+					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_READ)),
 				);
 			}
 			// Image results carry no text (CC: "[Image data detected and sent to Claude]").
 			if (resultHasImage(result) && !resultText(result)) {
-				return cachedText(
-					c.lastComponent,
-					withResultLead(theme, theme.fg("dim", "[Image data detected and sent to Claude]")),
-				);
+				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_IMAGE_DETECTED)));
 			}
 			const content = resultText(result);
 			// pi appends a continuation notice when a user-supplied `limit` stopped
@@ -831,9 +871,9 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 				details?.truncation?.truncated && typeof details.truncation.totalLines === "number"
 					? details.truncation.totalLines
 					: countLines(visibleContent);
-			const stat = `Read ${theme.bold(String(total))} ${total === 1 ? "line" : "lines"}`;
+			const stat = toolStatRead(theme.bold(String(total)));
 			let text = stat;
-			if (details?.truncation?.truncated) text += theme.fg("warning", " (truncated)");
+			if (details?.truncation?.truncated) text += theme.fg("warning", TOOL_TRUNCATED_SUFFIX);
 			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, text));
 			const lines = visibleContent.split("\n");
 			return expandedStatBody(c, theme, `read\u0000${text}`, text, lines);
@@ -868,7 +908,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			const summary = truncateCommand(String(args?.command ?? ""));
-			const header = toolHeader("Bash", summary, theme, statusDot(c, theme));
+			const header = toolHeader(TOOL_LABEL_BASH, summary, theme, statusDot(c, theme));
 			return makeText(c.lastComponent, header + liveLineCountTrailing(c, theme));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
@@ -889,7 +929,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 					: collectNonEmptyLines(output, STREAM_PREVIEW_ROWS);
 				setLiveLineCount(c, collected.total);
 				if (collected.total === 0) {
-					return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Running…")));
+					return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_BASH)));
 				}
 				// Budget the tail in VISUAL rows too: 5 logical lines of minified output
 				// is still hundreds of rows. Built at render time because the row budget
@@ -907,10 +947,10 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 								expandHint: false,
 							},
 						);
-						return `${theme.fg("dim", "Running…")}\n${body}`;
+						return `${theme.fg("dim", TOOL_PROGRESS_BASH)}\n${body}`;
 					}
 					const tail = tailVisualRows(collected.lines, contentWidth, STREAM_PREVIEW_ROWS, (l) => theme.fg("dim", l));
-					return `${theme.fg("dim", "Running…")}\n${tail}`;
+					return `${theme.fg("dim", TOOL_PROGRESS_BASH)}\n${tail}`;
 				});
 			}
 
@@ -932,15 +972,15 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// on failure); with output, just the output. No output → dim "(No output)".
 			if (collected.total === 0) {
 				const status = failed
-					? theme.fg("error", exitCode !== null ? `Exit ${exitCode}` : "Error")
-					: theme.fg("dim", "(No output)");
+					? theme.fg("error", exitCode !== null ? toolExitCode(exitCode) : TOOL_ERR_GENERIC)
+					: theme.fg("dim", TOOL_NO_OUTPUT);
 				return cachedText(c.lastComponent, withResultLead(theme, status));
 			}
 
 			// Completed with output — CC OutputLine → renderTruncatedContent:
 			// head-first visual rows + `… +N lines (ctrl+o to expand)`. Expanded skips
 			// truncation (CC `shouldShowFull`).
-			const status = failed ? theme.fg("error", exitCode !== null ? `Exit ${exitCode}` : "Error") : "";
+			const status = failed ? theme.fg("error", exitCode !== null ? toolExitCode(exitCode) : TOOL_ERR_GENERIC) : "";
 			if (expanded) {
 				// pi already caps bash stdout at 2000 lines / 50KB, but a minified line
 				// still wraps to hundreds of rows, so the expanded view keeps a generous
@@ -988,32 +1028,32 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			// CC GrepTool: `pattern: "foo", path: "src"`, pattern untruncated.
-			let summary = `pattern: "${String(args?.pattern ?? "")}"`;
-			if (args?.path) summary += `, path: "${args.path}"`;
-			return makeText(c.lastComponent, toolHeader("Search", summary, theme, statusDot(c, theme)));
+			// CC GrepTool: `模式："foo"，路径："src"`, pattern untruncated.
+			let summary = callSummaryPattern(String(args?.pattern ?? ""));
+			if (args?.path) summary += callSummaryPath(String(args.path));
+			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_SEARCH, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Searching…")));
+			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_SEARCH)));
 			if (c.isError) {
 				return cachedText(
 					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || "Error searching files")),
+					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_SEARCH)),
 				);
 			}
 			// Drop the `[N matches limit reached…]` trailer before counting, or every
 			// at-limit stat is one file too high.
 			const raw = stripNoticesTrailer(resultText(result));
 			if (!raw || isEmptySentinel(raw)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", "no matches")));
+				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_GREP)));
 			}
 			const matches = raw.split("\n").filter((l) => l.trim().length > 0);
 			// CC GrepTool: "Found N files" (N = unique files, bold).
 			const files = countGrepFiles(matches);
-			const stat = `Found ${theme.bold(String(files))} ${files === 1 ? "file" : "files"}`;
+			const stat = toolStatFoundFiles(theme.bold(String(files)));
 			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, stat));
 			return expandedStatBody(c, theme, `grep\u0000${stat}`, stat, matches);
 		},
@@ -1038,27 +1078,27 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			let summary = `"${summarizeText(String(args?.pattern ?? ""), 40)}"`;
-			if (args?.path) summary += ` in ${args.path}`;
-			return makeText(c.lastComponent, toolHeader("Find", summary, theme, statusDot(c, theme)));
+			if (args?.path) summary += callSummaryInPath(String(args.path));
+			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_FIND, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Finding…")));
+			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_FIND)));
 			if (c.isError) {
 				return cachedText(
 					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || "Error finding files")),
+					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_FIND)),
 				);
 			}
 			// The `[N results limit reached…]` trailer is not a file list entry.
 			const raw = stripNoticesTrailer(resultText(result));
 			if (!raw || isEmptySentinel(raw)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", "no files found")));
+				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_FIND)));
 			}
 			const items = raw.split("\n").filter((l) => l.trim().length > 0);
-			const stat = `${theme.bold(String(items.length))} ${items.length === 1 ? "file" : "files"}`;
+			const stat = toolStatFiles(theme.bold(String(items.length)));
 			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, stat));
 			return expandedStatBody(c, theme, `find\u0000${stat}`, stat, items);
 		},
@@ -1083,26 +1123,26 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			const summary = shortPath(c.cwd, String(args?.path ?? "."));
-			return makeText(c.lastComponent, toolHeader("List", summary, theme, statusDot(c, theme)));
+			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_LIST, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupResult(c.toolCallId, c);
 			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Listing…")));
+			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_LIST)));
 			if (c.isError) {
 				return cachedText(
 					c.lastComponent,
-					withResultLead(theme, theme.fg("error", resultText(result) || "Error listing directory")),
+					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_LIST)),
 				);
 			}
 			// The `[N entries limit reached…]` trailer is not a directory entry.
 			const raw = stripNoticesTrailer(resultText(result));
 			if (!raw || isEmptySentinel(raw)) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", "empty directory")));
+				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("muted", TOOL_EMPTY_LS)));
 			}
 			const items = raw.split("\n").filter((l) => l.trim().length > 0);
-			const stat = `${theme.bold(String(items.length))} ${items.length === 1 ? "entry" : "entries"}`;
+			const stat = toolStatEntries(theme.bold(String(items.length)));
 			if (!expanded) return cachedText(c.lastComponent, withResultLead(theme, stat));
 			return expandedStatBody(c, theme, `ls\u0000${stat}`, stat, items);
 		},
@@ -1189,26 +1229,26 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const known = writeExistedBefore.get(c.toolCallId);
 			let verb: string;
 			if (known !== undefined) {
-				verb = known ? "Update" : "Create";
+				verb = known ? TOOL_LABEL_UPDATE : TOOL_LABEL_CREATE;
 			} else if (c.isPartial) {
 				if (c.state._wverbPath !== fp) {
 					c.state._wverbPath = fp;
 					try {
-						c.state._wverb = fp && existsSync(resolve(c.cwd, fp)) ? "Update" : "Create";
+						c.state._wverb = fp && existsSync(resolve(c.cwd, fp)) ? TOOL_LABEL_UPDATE : TOOL_LABEL_CREATE;
 					} catch {
-						c.state._wverb = "Write";
+						c.state._wverb = TOOL_LABEL_WRITE;
 					}
 				}
-				verb = String(c.state._wverb ?? "Write");
+				verb = String(c.state._wverb ?? TOOL_LABEL_WRITE);
 			} else {
-				verb = "Write";
+				verb = TOOL_LABEL_WRITE;
 			}
 			const summary = shortPath(c.cwd, fp);
 			return makeText(c.lastComponent, toolHeader(verb, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Writing…")));
+			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_WRITE)));
 
 			// Three states: true = overwrite (diff), false = new file (preview),
 			// undefined = snapshot lost (resume/compaction) — degrade to the stat line
@@ -1218,7 +1258,10 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const old = existed ? (writeOldContent.get(c.toolCallId) ?? "") : "";
 
 			if (c.isError) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", resultText(result) || "Error")));
+				return cachedText(
+					c.lastComponent,
+					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_GENERIC)),
+				);
 			}
 
 			const wargs = c.args as { path?: string; content?: string } | undefined;
@@ -1227,7 +1270,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 
 			if (existedEntry === undefined) {
 				const lineCount = countLines(content);
-				const head = `Wrote ${theme.bold(String(lineCount))} ${lineCount === 1 ? "line" : "lines"} to ${theme.bold(shortPath(c.cwd, fp))}`;
+				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(shortPath(c.cwd, fp)));
 				return cachedText(c.lastComponent, withResultLead(theme, head));
 			}
 
@@ -1235,7 +1278,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// count, matching CC's "Wrote N lines to <path>".
 			if (writeOversize.has(c.toolCallId)) {
 				const lineCount = countLines(content);
-				const head = `Wrote ${theme.bold(String(lineCount))} ${lineCount === 1 ? "line" : "lines"} to ${theme.bold(shortPath(c.cwd, fp))}`;
+				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(shortPath(c.cwd, fp)));
 				return cachedText(c.lastComponent, withResultLead(theme, head));
 			}
 
@@ -1257,10 +1300,10 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 				const hl = shikiHighlighter(shikiThemeForPalette(palette));
 				let body = hl(shown.join("\n"), lang)?.join("\n") ?? shown.map((l) => theme.fg("dim", l || " ")).join("\n");
 				if (plusLines > 0) {
-					body += `\n${theme.fg("muted", `… +${plusLines} line${plusLines === 1 ? "" : "s"}`)}`;
+					body += `\n${theme.fg("muted", moreLines(plusLines))}`;
 				}
-				body += `\n${italic(theme.fg("dim", "(ctrl+o to expand)"))}`;
-				const head = `Wrote ${theme.bold(String(lineCount))} ${lineCount === 1 ? "line" : "lines"} to ${theme.bold(shortPath(c.cwd, fp))}`;
+				body += `\n${italic(theme.fg("dim", HINT_CTRL_O_EXPAND))}`;
+				const head = toolStatWrote(theme.bold(String(lineCount)), theme.bold(shortPath(c.cwd, fp)));
 				// Warm shiki asynchronously and re-render with highlight when ready.
 				// Attach .then(invalidate) only once per key: c.invalidate() re-runs
 				// renderResult, which would attach another .then and form a microtask
@@ -1282,7 +1325,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// closure capture: on theme change pi invalidates without re-running
 			// renderResult, so a captured palette would go stale.
 			const build = (width: number, pal: ResolvedPalette): string[] => {
-				const lead = wrapResultBody(withResultLead(theme, stat || "Written"), width, RESULT_CONTENT_COL);
+				const lead = wrapResultBody(withResultLead(theme, stat || TOOL_STAT_WRITTEN), width, RESULT_CONTENT_COL);
 				if (old === content) return lead;
 				const options = {
 					maxLines: expanded ? MAX_RENDER_LINES : MAX_PREVIEW_LINES,
@@ -1343,13 +1386,16 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// CC's edit header verb is Update (FileEditTool userFacingName), never
 			// "Edit". Just the path, no edits-count suffix.
 			const summary = shortPath(c.cwd, fp);
-			return makeText(c.lastComponent, toolHeader("Update", summary, theme, statusDot(c, theme)));
+			return makeText(c.lastComponent, toolHeader(TOOL_LABEL_UPDATE, summary, theme, statusDot(c, theme)));
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
-			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", "Editing…")));
+			if (isPartial) return cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_EDIT)));
 			if (c.isError) {
-				return cachedText(c.lastComponent, withResultLead(theme, theme.fg("error", resultText(result) || "Error")));
+				return cachedText(
+					c.lastComponent,
+					withResultLead(theme, theme.fg("error", resultText(result) || TOOL_ERR_GENERIC)),
+				);
 			}
 
 			const eargs = c.args as { path?: string; edits?: Array<{ oldText: string; newText: string }> } | undefined;
@@ -1373,7 +1419,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// MessageResponse — body indents to column 5. Use the card-supplied active
 			// palette, not the closure capture (same reason as the write card above).
 			const build = (width: number, pal: ResolvedPalette): string[] => {
-				const lead = wrapResultBody(withResultLead(theme, stat || "Applied"), width, RESULT_CONTENT_COL);
+				const lead = wrapResultBody(withResultLead(theme, stat || TOOL_STAT_APPLIED), width, RESULT_CONTENT_COL);
 				if (diff.lines.length === 0) return lead;
 				const options = {
 					maxLines: expanded ? MAX_RENDER_LINES : MAX_PREVIEW_LINES,

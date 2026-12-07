@@ -1,9 +1,10 @@
 /**
- * CC status line: model (+ thinking level) / cwd / git branch / context meter /
- * cost / session totals, via setFooter. Fields mirror CC's StatusLine; the
+ * CC status line: model / git branch / context meter / cost / session totals,
+ * via setFooter. 底部不显示项目路径，也不显示思考状态徽章（用户要求），所以这里
+ * 比 CC 的 StatusLine 少了这两项。Fields mirror CC's StatusLine; the
  * coloring does not — CC stays on dim/muted tokens, while this line gives each
  * datum its own hue from the coral/teal palette (status-colors.ts) and keeps
- * only chrome (separators, cwd, totals) muted. The context segment is a meter
+ * only chrome (separators, totals) muted. The context segment is a meter
  * (context-bar.ts) rather than CC's bare number, so headroom is legible before
  * auto-compact fires.
  */
@@ -16,9 +17,7 @@ import { getContextBarMode, getContextBarWidth, onContextBarChange, renderContex
 import {
 	STATUS_DETAIL_BADGE,
 	STATUS_NO_MODEL,
-	STATUS_THINKING_BADGE,
 	statusSessionTotals,
-	thinkingLevelLabel,
 	UNIT_HOUR,
 	UNIT_MINUTE,
 	UNIT_SECOND,
@@ -66,10 +65,6 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 	// pre-compaction estimate), so repaint to `ctx ?` immediately rather than
 	// keeping the stale percentage until the next message.
 	pi.on("session_compact", async () => repaint());
-
-	// The thinking level is session mode, not a per-message value: repaint when it
-	// changes so the badge beside the model never shows the old level.
-	pi.on("thinking_level_select", async () => repaint());
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
@@ -127,13 +122,6 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 				invalidate() {},
 				render(width: number): string[] {
 					const model = ctx.model?.id ?? STATUS_NO_MODEL;
-					// Thinking level rides next to the model like pi's own footer: only for
-					// reasoning models, and "off" is shown rather than hidden so the current
-					// mode is never ambiguous. Read it from pi, not `ctx` — the context
-					// captures the level at session_start and would go stale after a
-					// shift+tab / /thinking change.
-					const thinking = ctx.model?.reasoning === true ? pi.getThinkingLevel() : undefined;
-					const cwd = tildeHome(ctx.cwd);
 					const branch = footerData.getGitBranch();
 					const usage = ctx.getContextUsage();
 					// getContextUsage resolves the model's window; the explicit fallback
@@ -167,17 +155,9 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						},
 					);
 
-					const assemble = (withCwd: boolean, withBranch: boolean, withThinking: boolean): string => {
+					const assemble = (withBranch: boolean): string => {
 						// The model is the line's anchor: bold + coral, so it reads first.
 						const parts: string[] = [bold(tint(piCoralTeal.semantic.model)(model))];
-						if (withThinking && thinking !== undefined) {
-							// `thinking` stays quiet; the level itself carries the teal accent.
-							// level 是宿主值（off/low/medium/high），只在显示这一步转成中文。
-							const label = thinkingLevelLabel(thinking);
-							const level = thinking === "off" ? muted(label) : tint(piCoralTeal.accent.teal)(label);
-							parts.push(`${tint(piCoralTeal.accent.dimTeal)(STATUS_THINKING_BADGE)} ${level}`);
-						}
-						if (withCwd) parts.push(muted(cwd));
 						if (withBranch && branch) parts.push(tint(piCoralTeal.semantic.branch)(`⎇ ${branch}`));
 						if (contextSegment) parts.push(contextSegment);
 						if (cost > 0) parts.push(tint(piCoralTeal.semantic.cost)(`$${cost.toFixed(2)}`));
@@ -196,14 +176,10 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						return parts.join(separator(" · "));
 					};
 
-					// Narrow terminals: shed cwd, then the branch, then the thinking badge,
-					// before truncating. A line cut at the tail loses exactly the meter this
-					// extension adds (plus cost and totals) — the context segment is what a
-					// squeezed terminal still needs to see.
-					let line = assemble(true, true, true);
-					if (visibleWidth(line) > width) line = assemble(false, true, true);
-					if (visibleWidth(line) > width) line = assemble(false, false, true);
-					if (visibleWidth(line) > width) line = assemble(false, false, false);
+					// 窄终端：先丢 git 分支，再截断。行尾被切掉丢的正好是本扩展加上的
+					// context meter（外加 cost 与 totals），所以降级必须保住这一段。
+					let line = assemble(true);
+					if (visibleWidth(line) > width) line = assemble(false);
 					return [truncateToWidth(line, width, "")];
 				},
 			};

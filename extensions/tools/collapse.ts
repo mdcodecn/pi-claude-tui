@@ -402,7 +402,8 @@ export function groupThinkingMs(group: CollapsedGroup): number {
 	return Math.max(0, group.thinkingMs);
 }
 
-function formatDuration(ms: number): string {
+/** 毫秒 → `45秒` / `1分23秒` / `2小时5分1秒`；要不要报由调用方的门槛决定。 */
+export function formatDuration(ms: number): string {
 	const elapsed = Math.max(0, ms);
 	if (elapsed < 60_000) return `${Math.floor(elapsed / 1000)}${UNIT_SECOND}`;
 	let seconds = Math.round((elapsed % 60_000) / 1000);

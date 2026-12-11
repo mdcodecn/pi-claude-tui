@@ -14,7 +14,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { subagentSteps, subagentTasks, subagentTurns, TOOL_LABEL_SUBAGENT } from "../messages.js";
 import { bold, fg, resolveThemePalette } from "../palette.js";
 import { collapsedRow, type RenderContext, resultOwnsRow, statusDot, summarizeText, toolHeader } from "./builtins.js";
-import { type CollapsedGroup, classifyToolCall, collapsedSummary } from "./collapse.js";
+import { type CollapsedGroup, classifyToolCall, collapsedSummary, formatDuration } from "./collapse.js";
 import { makeText } from "./grouping.js";
 
 /** subagent 扩展塞进 details 的东西，跨扩展只能按形状读。 */
@@ -122,6 +122,27 @@ function totalTurns(results: ChildResult[]): number {
 	return turns;
 }
 
+/**
+ * 这轮子代理的墙钟时长：回放出来的每条子消息都带 epoch 时间戳，取所有任务的首尾差
+ * （并行/链式因此自然是合并后的总跨度）。不读宿主 ctx.durationMs——它只来自
+ * tool_execution_end 事件、不进 session，恢复历史会话后时长就丢了。
+ */
+function elapsedMs(results: ChildResult[]): number | undefined {
+	let first = Number.POSITIVE_INFINITY;
+	let last = Number.NEGATIVE_INFINITY;
+	for (const result of results) {
+		for (const message of result.messages ?? []) {
+			if (typeof message !== "object" || message === null) continue;
+			const ts = (message as { timestamp?: unknown }).timestamp;
+			if (typeof ts !== "number" || !Number.isFinite(ts)) continue;
+			first = Math.min(first, ts);
+			last = Math.max(last, ts);
+		}
+	}
+	// 不足 1 秒不报：子进程光启动就不止 1 秒，多一个「0秒」尾巴只是噪声。
+	return Number.isFinite(first) && last - first >= 1_000 ? last - first : undefined;
+}
+
 export function registerSubagentRenderer(pi: ExtensionAPI): void {
 	pi.registerToolRenderer((toolName, next) => {
 		// 解析链里返回值就是最终渲染器，不调 next() 不会往下走：这里返回 undefined
@@ -161,8 +182,13 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 							(text) => fg(palette.cc.error, text),
 						);
 						const turns = totalTurns(results);
-						const fragments = [summary];
+						const took = elapsedMs(results);
+						// 空片段不进拼接：子 agent 只干了分类器认不出的活（edit/write 等）时摘要就是空串，
+						// 直接拼会多出一个悬空的「 · 」。
+						const fragments: string[] = [];
+						if (summary !== "") fragments.push(summary);
 						if (turns > 0) fragments.push(subagentTurns(turns));
+						if (took !== undefined) fragments.push(formatDuration(took));
 						// 与落定的分组行同则：摘要整条转暗。
 						const tail = theme.fg("dim", fragments.join(" · "));
 						return collapsedRow(c, theme, TOOL_LABEL_SUBAGENT, callSummary(c.args), tail);

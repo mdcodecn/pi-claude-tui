@@ -2,8 +2,9 @@
  * subagent 工具的折叠行。
  *
  * subagent 由别的扩展注册，同名 registerTool 抢不到它（宿主按「先注册者赢」
- * 收集工具），所以走 registerToolRenderer：折叠态换成 CC 的一行摘要，展开态整块
- * 交回原渲染器。行本身复用 builtins.ts 的折叠件，样式只有一份来源。
+ * 收集工具），所以走 registerToolRenderer：跑完的调用换成 CC 的一行摘要，运行中与
+ * 展开态整块交回原渲染器——一行看不出子 agent 正在干什么，实时进度只有它自己画得出。
+ * 行本身复用 builtins.ts 的折叠件，样式只有一份来源。
  *
  * 子 agent 跑在 `pi --mode json -p` 子进程里，父进程只回收 message_end 事件，
  * 因此这里统计的是 details 里回放的子步骤，不是宿主实时执行的工具调用。
@@ -62,10 +63,8 @@ function childToolCalls(result: ChildResult): { name: string; args: unknown }[] 
 function toCollapsedGroup(results: ChildResult[]): CollapsedGroup {
 	const mcpServers: string[] = [];
 	const counts = { search: 0, read: 0, list: 0, bash: 0, mcp: 0, failed: 0 };
-	let running = false;
 	for (const result of results) {
-		if (result.status === "pending" || result.status === "running") running = true;
-		else if (result.status === "failed" || result.status === "aborted") counts.failed += 1;
+		if (result.status === "failed" || result.status === "aborted") counts.failed += 1;
 		for (const call of childToolCalls(result)) {
 			switch (classifyToolCall(call.name, call.args)?.kind) {
 				case "search":
@@ -97,8 +96,9 @@ function toCollapsedGroup(results: ChildResult[]): CollapsedGroup {
 		mcpCallCount: counts.mcp,
 		mcpServers,
 		thinkingMs: 0,
-		running,
-		active: running,
+		// 这一行只在子代理跑完后出现（运行中整块交回原渲染器），进行式尾巴永远走不到。
+		running: false,
+		active: false,
 		failedCount: counts.failed,
 	};
 }
@@ -127,7 +127,7 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 		// 解析链里返回值就是最终渲染器，不调 next() 不会往下走：这里返回 undefined
 		// 会让宿主给所有工具拿到空定义，全部退回默认展开渲染。
 		if (toolName !== "subagent") return next();
-		// subagent 自己的渲染器，展开态原样交回。
+		// subagent 自己的渲染器：展开态与运行中原样交回。
 		const base = next();
 
 		return {
@@ -137,7 +137,9 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 
 			renderCall(args, theme, ctx) {
 				const c = ctx as unknown as RenderContext;
-				if (c.expanded) return base?.renderCall ? base.renderCall(args, theme, ctx) : makeText(c.lastComponent, "");
+				// 运行中不接管这一行：交回原渲染器的实时块，跑完才折成了一行。
+				if (c.expanded || c.isPartial)
+					return base?.renderCall ? base.renderCall(args, theme, ctx) : makeText(c.lastComponent, "");
 				// 结果槽已认领这一行 → 调用槽退让，否则同一次调用画两行。
 				if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
 				return makeText(
@@ -148,7 +150,7 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 
 			renderResult(result, options, theme, ctx) {
 				const c = ctx as unknown as RenderContext;
-				if (!options.expanded) {
+				if (!options.expanded && !options.isPartial) {
 					const results = readDetails(result.details);
 					if (results) {
 						const group = toCollapsedGroup(results);
@@ -161,8 +163,8 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 						const turns = totalTurns(results);
 						const fragments = [summary];
 						if (turns > 0) fragments.push(subagentTurns(turns));
-						// 与分组行同则：落定的摘要整条转暗，进行中的保持原色。
-						const tail = group.active ? fragments.join(" · ") : theme.fg("dim", fragments.join(" · "));
+						// 与落定的分组行同则：摘要整条转暗。
+						const tail = theme.fg("dim", fragments.join(" · "));
 						return collapsedRow(c, theme, TOOL_LABEL_SUBAGENT, callSummary(c.args), tail);
 					}
 				}

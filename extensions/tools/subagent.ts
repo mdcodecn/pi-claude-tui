@@ -103,15 +103,17 @@ function toCollapsedGroup(results: ChildResult[]): CollapsedGroup {
 	};
 }
 
-/** 括号里的摘要：单代理报名字带任务，并行/链式只报数量（没有单一 agent 名可说）。 */
+/**
+ * 括号里的摘要：与 CC Task 同则，只报子代理名（任务文本一放进来就能把整行撑爆），
+ * 并行/链式只报数量（没有单一 agent 名可说）；没报名字才退回任务文本。
+ */
 function callSummary(args: unknown): string {
 	const a = (typeof args === "object" && args !== null ? args : {}) as SubagentParams;
 	if (a.chain?.length) return subagentSteps(a.chain.length);
 	if (a.tasks?.length) return subagentTasks(a.tasks.length);
 	const agent = a.agent ?? "";
-	const task = a.task ? summarizeText(a.task) : "";
-	if (!agent) return task;
-	return task ? `${agent} ${task}` : agent;
+	if (agent) return agent;
+	return a.task ? summarizeText(a.task) : "";
 }
 
 function totalTurns(results: ChildResult[]): number {

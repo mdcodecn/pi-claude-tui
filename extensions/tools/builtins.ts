@@ -894,8 +894,15 @@ function expandedStatBody(ctx: RenderContext, theme: Theme, key: string, stat: s
 }
 
 /** The per-member result line for an expanded group's glance preview. */
-function groupMemberPreview(m: { status: string; result: unknown }, theme: Theme): string {
-	if (m.status === "pending") return theme.fg("dim", "…");
+function groupMemberPreview(m: { status: string; result: unknown; partialText?: string }, theme: Theme): string {
+	if (m.status === "pending") {
+		// 批内运行中的成员：尾窗对齐独立 bash 的实时预览（CC 固定 5 行尾巴），
+		// 还没有输出可显时只留省略号，不把预览块撑成空行。
+		if (!m.partialText) return theme.fg("dim", "…");
+		const collected = collectNonEmptyLines(m.partialText, STREAM_PREVIEW_ROWS);
+		if (collected.total === 0) return theme.fg("dim", "…");
+		return collected.lines.map((l) => theme.fg("dim", l)).join("\n");
+	}
 	const out = resultText(m.result);
 	if (!out) return "";
 	// Head-first, same direction as the standalone completed result.

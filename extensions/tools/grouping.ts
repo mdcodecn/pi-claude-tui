@@ -11,7 +11,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import {
 	callSummaryInPath,
@@ -44,6 +44,8 @@ export interface ToolRecord {
 	classification: CollapseClassification | undefined;
 	result: unknown;
 	isError: boolean;
+	/** 运行中成员的流式输出尾部，组内实时预览画它；结束即清。 */
+	partialText?: string;
 }
 
 export interface GroupInfo {
@@ -115,6 +117,9 @@ const GROUP_BREAK = "\u0000group-break";
  *  RUN (one user request, agent_start..agent_end) — grouping is run-scoped. */
 let turnToolOrder: string[] = [];
 let groups: GroupInfo[] = [];
+// 当前 assistant 消息声明、尚未出结果的工具调用 id。顺序执行模式下「第一条结束」
+// 不等于「批次结束」，最后一个分组要撑到集合清空才收成摘要行。
+let openBatch = new Set<string>();
 // Settled groups from PAST runs, kept so a global Ctrl+O re-render (pi re-renders
 // every historical tool component) still resolves each member's group. Without
 // them, groupOf() returns undefined for old runs → hidden members draw their own
@@ -175,6 +180,7 @@ function markBlinkActivity(): void {
 function reset(): void {
 	tools = new Map();
 	turnToolOrder = [];
+	openBatch = new Set();
 	clearAllHintTimers();
 	groups = [];
 	archivedGroups = [];
@@ -229,6 +235,7 @@ function settleLeakedGroups(): void {
 		clearHintTimer(g.hintState);
 	}
 	standaloneBlinkers.clear();
+	openBatch.clear();
 	if (changed) invalidateGroups();
 }
 
@@ -437,6 +444,7 @@ function archiveCurrentGroups(): void {
 		const invalidators = new Map<string, () => void>();
 		for (const m of g.members) {
 			m.result = undefined;
+			m.partialText = undefined;
 			m.status = m.status === "pending" ? "success" : m.status;
 			// Cap retained arg strings — glance lines only need a short summary, and
 			// a bash command / long path could otherwise pin megabytes per turn.
@@ -461,6 +469,83 @@ function archiveCurrentGroups(): void {
 function touchGroup(toolCallId: string): void {
 	const g = groupOf(toolCallId);
 	if (g) g.lastActiveAt = Date.now();
+}
+
+/** 流式结果里的文本块，只留尾部：组预览最多画几行，整段输出没必要驻留内存。 */
+function tailOfPartialResult(result: unknown): string {
+	const r = result as { content?: Array<{ type?: string; text?: string }> } | undefined;
+	if (!r || !Array.isArray(r.content)) return "";
+	let text = "";
+	for (const b of r.content) {
+		if (b?.type === "text" && typeof b.text === "string") text += text === "" ? b.text : `\n${b.text}`;
+	}
+	return text.length > 4096 ? text.slice(-4096) : text;
+}
+
+/**
+ * 恢复/重载会话时从历史消息重建归档折叠组：分组状态本来只由实时事件构建，
+ * 恢复后是空的，历史工具调用会退回逐行不折叠的形态。聚合规则与实时一致：
+ * 只读/bash 调用归组，非可折叠工具与助手正文断组，user 消息断轮；没有结果的
+ * 调用（会话中断在半路）按失败计，与 settleLeakedGroups 同一口径。
+ */
+function seedArchivedFromHistory(ctx: ExtensionContext): void {
+	type HistoryBlock = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown };
+	type HistoryMessage = { role?: string; content?: HistoryBlock[]; toolCallId?: string; isError?: boolean };
+	const entries = ctx.sessionManager.getBranch() as Array<{ type?: string; message?: HistoryMessage }>;
+	const failedCalls = new Map<string, boolean>();
+	for (const e of entries) {
+		const msg = e.type === "message" ? e.message : undefined;
+		if (msg?.role === "toolResult" && typeof msg.toolCallId === "string") {
+			failedCalls.set(msg.toolCallId, !!msg.isError);
+		}
+	}
+	let run: ToolRecord[] = [];
+	const flush = (): void => {
+		if (run.length > 0) archivedGroups.push(buildGroup(run, nextGroupId++));
+		run = [];
+	};
+	for (const e of entries) {
+		const msg = e.type === "message" ? e.message : undefined;
+		if (!msg) continue;
+		// toolResult 已在第一遍计入状态，不碰分组边界。
+		if (msg.role === "toolResult") continue;
+		if (msg.role !== "assistant") {
+			flush();
+			continue;
+		}
+		for (const block of msg.content ?? []) {
+			if (block?.type === "text" && typeof block.text === "string" && block.text.trim() !== "") {
+				flush();
+				continue;
+			}
+			if (block?.type !== "toolCall" || typeof block.name !== "string" || typeof block.id !== "string") continue;
+			let classification: CollapseClassification | undefined;
+			try {
+				classification = classifyToolCall(block.name, block.arguments);
+			} catch {
+				classification = undefined;
+			}
+			if (!classification) {
+				flush();
+				continue;
+			}
+			const ok = failedCalls.get(block.id) === false;
+			run.push({
+				toolCallId: block.id,
+				toolName: block.name,
+				args: capArgs(block.arguments),
+				status: ok ? "success" : "error",
+				startedAt: 0,
+				classification,
+				result: undefined,
+				isError: !ok,
+			});
+		}
+	}
+	flush();
+	if (archivedGroups.length > MAX_ARCHIVED_GROUPS) {
+		archivedGroups = archivedGroups.slice(archivedGroups.length - MAX_ARCHIVED_GROUPS);
+	}
 }
 
 function isLeader(toolCallId: string): boolean {
@@ -540,9 +625,11 @@ export function bustGroupingSettingsCache(): void {
 // ---------------------------------------------------------------------------
 
 export function registerGrouping(pi: ExtensionAPI): void {
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
 		reset();
 		activeSession = true;
+		// 恢复/重载的历史里没有实时事件，从会话条目重建归档组，让折叠摘要行直接出现。
+		if (ctx.mode === "tui") seedArchivedFromHistory(ctx);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -575,6 +662,7 @@ export function registerGrouping(pi: ExtensionAPI): void {
 			archiveCurrentGroups();
 			tools = new Map();
 			turnToolOrder = [];
+			openBatch.clear();
 			clearAllHintTimers();
 			groups = [];
 			toolInvalidators.clear();
@@ -665,6 +753,16 @@ export function registerGrouping(pi: ExtensionAPI): void {
 
 	pi.on("message_end", async (event) => {
 		if (event.message?.role !== "assistant") return;
+		// 记下这批声明的全部调用 id：后续 tool_execution_end 逐个销账，销完才是批尾。
+		const declared = (event.message as { content?: unknown }).content;
+		openBatch = new Set(
+			Array.isArray(declared)
+				? declared.flatMap((b) => {
+						const call = b as { type?: string; id?: string };
+						return call?.type === "toolCall" && typeof call.id === "string" ? [call.id] : [];
+					})
+				: [],
+		);
 		if (thinkingOpenSince !== undefined) {
 			pendingThinkingMs += Date.now() - thinkingOpenSince;
 			thinkingOpenSince = undefined;
@@ -706,16 +804,23 @@ export function registerGrouping(pi: ExtensionAPI): void {
 	// minutes) — keep the blink watchdog's activity clock fresh.
 	pi.on("tool_execution_update", async (event) => {
 		markBlinkActivity();
+		// 组预览里运行中成员要显示这段输出尾巴；刷新由 blink 心跳（600ms）驱动，
+		// 不在这里 invalidate——bash 高频吐块时每次都重画整组会把终端刷爆。
+		const t = tools.get(event.toolCallId);
+		if (t && t.status === "pending") t.partialText = tailOfPartialResult(event.partialResult);
 		touchGroup(event.toolCallId);
 	});
 
 	pi.on("tool_execution_end", async (event) => {
+		// 无 record 的调用也要销账，否则 openBatch 永不清空、组永远撑着不收。
+		openBatch.delete(event.toolCallId);
 		const t = tools.get(event.toolCallId);
 		standaloneBlinkers.delete(event.toolCallId);
 		if (!t) return;
 		t.status = event.isError ? "error" : "success";
 		t.isError = event.isError;
 		t.result = event.result;
+		t.partialText = undefined;
 		// Refresh group running/active/failed flags.
 		const g = groupOf(event.toolCallId);
 		if (g) {
@@ -781,7 +886,12 @@ export function getGroupRenderInfo(toolCallId: string, expanded: boolean): Group
 	if (!isGroupingEnabled()) return undefined;
 	const g = groupOf(toolCallId);
 	if (!g || !isLeader(toolCallId)) return undefined;
-	return { group: g, leader: true, phase: expanded ? "preview" : "collapsed" };
+	// 批内还有执行没跑完就保持预览：已完成的成员展示输出，运行中的流式输出尾巴；
+	// 最后一条落定才整批收成摘要行。顺序执行时成员的 pending 会在两条调用之间短暂
+	// 清零，靠 openBatch（本条消息声明的全部调用）撑住；归档/恢复的组永不满足条件。
+	const hold =
+		g.running || (openBatch.size > 0 && agentDepth > 0 && groups[groups.length - 1] === g && !g.contentAfter);
+	return { group: g, leader: true, phase: expanded || hold ? "preview" : "collapsed" };
 }
 
 // CC figures.ts: BLACK_CIRCLE = darwin ? '⏺' : '●'.

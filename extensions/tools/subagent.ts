@@ -122,7 +122,9 @@ function totalTurns(results: ChildResult[]): number {
 
 export function registerSubagentRenderer(pi: ExtensionAPI): void {
 	pi.registerToolRenderer((toolName, next) => {
-		if (toolName !== "subagent") return undefined;
+		// 解析链里返回值就是最终渲染器，不调 next() 不会往下走：这里返回 undefined
+		// 会让宿主给所有工具拿到空定义，全部退回默认展开渲染。
+		if (toolName !== "subagent") return next();
 		// subagent 自己的渲染器，展开态原样交回。
 		const base = next();
 

@@ -2,9 +2,9 @@
  * Tool grouping + collapsed summary.
  *
  * Event-driven port of dsh-tui's collapse grouping: consecutive read-only tool
- * calls within an agent run form a group. The group's first tool renders the
- * whole group (a summary row collapsed, glance lines with branch connectors
- * expanded); the other members render nothing.
+ * calls and bash commands within an agent run form a group. The group's first
+ * tool renders the whole group (a summary row collapsed, glance lines with
+ * branch connectors expanded); the other members render nothing.
  *
  * Also owns the pending status-dot blink and thinking-duration attribution.
  */
@@ -15,7 +15,6 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import {
 	callSummaryInPath,
-	HINT_CTRL_O_EXPAND,
 	TOOL_LABEL_BASH,
 	TOOL_LABEL_EDIT,
 	TOOL_LABEL_FIND,
@@ -25,7 +24,7 @@ import {
 	TOOL_LABEL_SEARCH,
 	TOOL_LABEL_WRITE,
 } from "../messages.js";
-import { bold, dim, fg, italic, type ResolvedPalette } from "../palette.js";
+import { bold, dim, fg, type ResolvedPalette } from "../palette.js";
 import {
 	type CollapseClassification,
 	type CollapseHint,
@@ -53,7 +52,8 @@ export interface GroupInfo {
 	thinkingMs: number;
 	running: boolean;
 	active: boolean;
-	failed: boolean;
+	/** 组内已失败的成员数，摘要末尾的失败提示和红点都读它。 */
+	failedCount: number;
 	searchCount: number;
 	readCount: number;
 	listCount: number;
@@ -223,7 +223,7 @@ function settleLeakedGroups(): void {
 		if (g.active) {
 			g.running = false;
 			g.active = false;
-			g.failed = g.members.some((m) => m.isError);
+			g.failedCount = g.members.filter((m) => m.isError).length;
 			changed = true;
 		}
 		clearHintTimer(g.hintState);
@@ -291,22 +291,21 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 	let searchCount = 0;
 	let readCount = 0;
 	let listCount = 0;
-	const bashCount = 0;
+	let bashCount = 0;
 	let mcpCallCount = 0;
 	const mcpServers: string[] = [];
 	let running = false;
-	let failed = false;
+	let failedCount = 0;
 	let lastActiveAt = 0;
 	const readPaths = new Set<string>();
 	let readNoPath = 0;
 	for (const m of members) {
 		if (m.status === "pending") running = true;
-		if (m.isError) failed = true;
+		if (m.isError) failedCount += 1;
 		if (m.startedAt > lastActiveAt) lastActiveAt = m.startedAt;
 		// A read-only bash command counts as read/search/list, not "ran N bash
-		// commands". CC routes read-only bash by classification; only non-read-only
-		// bash becomes bashCount. In pi such a call has no classification, so it
-		// already breaks the group and never reaches here.
+		// commands": CC routes read-only bash by its shell verb. Everything else
+		// still belongs to the group, counted as a command.
 		const c = m.classification;
 		if (!c) continue;
 		switch (c.kind) {
@@ -315,6 +314,9 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 				break;
 			case "list":
 				listCount += 1;
+				break;
+			case "bash":
+				bashCount += 1;
 				break;
 			case "mcp":
 				mcpCallCount += 1;
@@ -335,7 +337,7 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 		thinkingMs: 0,
 		running,
 		active: running,
-		failed,
+		failedCount,
 		searchCount,
 		readCount,
 		listCount,
@@ -718,7 +720,7 @@ export function registerGrouping(pi: ExtensionAPI): void {
 		const g = groupOf(event.toolCallId);
 		if (g) {
 			g.running = g.members.some((m) => m.status === "pending");
-			g.failed = g.members.some((m) => m.isError);
+			g.failedCount = g.members.filter((m) => m.isError).length;
 			// CC's isActiveGroup = hasAnyToolInProgress || (isLoading && !hasContentAfter).
 			// The second term keeps the LATEST group in present tense between tool
 			// batches — through thinking pauses — until the run ends, body text lands
@@ -903,8 +905,13 @@ export function renderCollapsedSummary(
 ): string {
 	const g = info.group;
 	// CC wraps every count in <Bold>; bold's 22m closes only intensity, so it
-	// survives the settled line's dim foreground.
-	const summary = collapsedSummary(g, (count) => bold(String(count)));
+	// survives the settled line's dim foreground. The failure suffix keeps the
+	// error color for the same reason: a dim wrap must not flatten it.
+	const summary = collapsedSummary(
+		g,
+		(count) => bold(String(count)),
+		(text) => fg(palette.cc.error, text),
+	);
 	// Settled groups render a bare 2-space gutter (no glyph, even on error);
 	// active groups render the loader dot, whose error state is dim red and static
 	// (a resolved error shows its state, not the pending blink).
@@ -912,12 +919,10 @@ export function renderCollapsedSummary(
 		ensureBlink();
 		return groupBlinkVisible(g.id) ? `${theme.fg("dim", BLACK_CIRCLE)} ` : "  ";
 	};
-	const gutter = !g.active ? "  " : g.failed ? `${dim(fg(palette.cc.error, BLACK_CIRCLE))} ` : blinkGutter();
+	const gutter = !g.active ? "  " : g.failedCount > 0 ? `${dim(fg(palette.cc.error, BLACK_CIRCLE))} ` : blinkGutter();
 	const text = g.active ? summary : theme.fg("dim", summary);
-	// CC CtrlOToExpand: dim "(ctrl+o to expand)", always rendered.
-	const hint = italic(theme.fg("dim", HINT_CTRL_O_EXPAND));
 	const hintLine = hintLineFor(g, theme, displayPath);
-	return `${gutter}${text} ${hint}${hintLine}`;
+	return `${gutter}${text}${hintLine}`;
 }
 
 /** Branch prefix for a member's glance line (bare ├/└, no horizontal arm). */

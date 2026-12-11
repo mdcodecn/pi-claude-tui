@@ -8,6 +8,7 @@ import {
 	COLLAPSE_JOINER,
 	collapseBashRan,
 	collapseBashRunning,
+	collapseFailed,
 	collapseList,
 	collapseMcpQueried,
 	collapseMcpQueriedTimes,
@@ -98,7 +99,7 @@ const MCP_WRITE_VERBS = new Set([
 	"execute",
 ]);
 
-export type CollapseKind = "search" | "read" | "list" | "mcp";
+export type CollapseKind = "search" | "read" | "list" | "mcp" | "bash";
 
 export interface CollapseClassification {
 	kind: CollapseKind;
@@ -311,8 +312,9 @@ function stripLeadingComments(command: string): string {
 }
 
 /**
- * Classify one tool call as a read-only operation: pi's builtin tools
- * (read/bash/grep/find/ls) plus `mcp__*`.
+ * Classify one tool call for group membership: pi's builtin tools
+ * (read/bash/grep/find/ls) plus `mcp__*`. Every bash call classifies — a
+ * non-read-only one joins the group as a counted command.
  */
 export function classifyToolCall(name: string, args: unknown): CollapseClassification | undefined {
 	const mcp = mcpParts(name);
@@ -352,8 +354,12 @@ export function classifyToolCall(name: string, args: unknown): CollapseClassific
 			// word makes classifyShellCommand bail (not a known verb).
 			const stripped = stripLeadingComments(command);
 			const { isSearch, isRead, isList } = classifyShellCommand(stripped);
-			if (!isSearch && !isRead && !isList) return undefined;
-			const kind: CollapseKind = isSearch ? "search" : isList && !isRead ? "list" : "read";
+			// 只读动词仍按「搜索/列出/读取」计数（CC 用分类路由只读 bash）；其余命令是
+			// 真正跑活的一次执行，计入组的 bashCount。
+			let kind: CollapseKind = "bash";
+			if (isSearch) kind = "search";
+			else if (isList && !isRead) kind = "list";
+			else if (isRead) kind = "read";
 			return {
 				kind,
 				hint:
@@ -378,7 +384,8 @@ export interface CollapsedGroup {
 	thinkingMs: number;
 	running: boolean;
 	active: boolean;
-	failed: boolean;
+	/** 组内已失败的成员数，摘要末尾的失败提示读它。 */
+	failedCount: number;
 }
 
 // dsh-tui COLLAPSE_THINKING_MIN_MS.
@@ -419,9 +426,14 @@ function formatDuration(ms: number): string {
  * it settles; each fragment agrees with its own count. The tense is driven by
  * `group.active`, not a wall clock. `styleCount` styles the count numbers
  * (CC wraps every count in <Bold>); the thinking duration is a clock, not a
- * count, so it is never styled.
+ * count, so it is never styled. `styleFailed` colors the failure suffix, which
+ * the settled line's dim wrap would otherwise swallow.
  */
-export function collapsedSummary(group: CollapsedGroup, styleCount?: (count: number) => string): string {
+export function collapsedSummary(
+	group: CollapsedGroup,
+	styleCount?: (count: number) => string,
+	styleFailed?: (text: string) => string,
+): string {
 	const n = (count: number): string => (styleCount ? styleCount(count) : String(count));
 	const parts: string[] = [];
 	// 时态跟随组的 ACTIVE 窗口（整轮生成落定前都是进行式，跨批次间的思考暂停），
@@ -463,8 +475,13 @@ export function collapsedSummary(group: CollapsedGroup, styleCount?: (count: num
 	if (group.bashCount > 0) {
 		parts.push(active ? collapseBashRunning(n(group.bashCount)) : collapseBashRan(n(group.bashCount)));
 	}
+	// 失败片段不是动词短语，接在整句末尾而不是当成一个片段参与连接。
+	let text = parts.join(COLLAPSE_JOINER);
+	if (group.failedCount > 0) {
+		const failure = collapseFailed(n(group.failedCount));
+		text += styleFailed ? styleFailed(failure) : failure;
+	}
 	// 中文没有首字母大写形态，原先的 capped 处理随之去掉。
-	const text = parts.join(COLLAPSE_JOINER);
 	return group.active ? `${text}…` : text;
 }
 

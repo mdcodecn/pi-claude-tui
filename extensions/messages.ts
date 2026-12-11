@@ -562,9 +562,6 @@ export function moreLines(count: number): string {
 	return `… 还有 ${count} 行`;
 }
 
-/** 展开快捷键提示。ctrl+o 是按键，保持原样。 */
-export const HINT_CTRL_O_EXPAND = "（ctrl+o 展开）";
-
 /** diff 卡的切换提示（作为提示片段嵌在句子里，不带括号）。 */
 export const HINT_CTRL_O_TOGGLE = "ctrl+o 切换";
 
@@ -616,6 +613,11 @@ export function collapseBashRunning(count: string): string {
 
 export function collapseBashRan(count: string): string {
 	return `执行了 ${count} 条命令`;
+}
+
+/** 折叠摘要末尾的失败提示；连接逗号一并带进文案，它不参与片段之间的 COLLAPSE_JOINER。 */
+export function collapseFailed(count: string): string {
+	return `，${count} 条失败`;
 }
 
 // ---------------------------------------------------------------------------

@@ -66,15 +66,15 @@ Both ship as truecolor hex values; pi downconverts them on 256-color terminals. 
 
 ### UI
 
-| Surface        | Behavior                                                                                                                                                                                                                                                                                 |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Welcome banner | CC's bordered box: pi mark, model, cwd, resumed session id/name when resuming, and the Extensions and Skills pi actually loaded (resolved through pi's package resolver).                                                                                                                |
-| Status line    | Model with thinking level (reasoning models), cwd, git branch, context meter, session cost and totals. Coral/teal palette; cwd, then branch, then the thinking badge are shed on narrow terminals so the meter survives; `ctx ?` after compaction when pi cannot vouch for the estimate. |
-| Spinner        | CC verb rotation with glimmer, elapsed time, output tokens, and a live thinking byline. Rebuilt from the active theme each tick.                                                                                                                                                         |
-| Turn footer    | `✻ Worked for 12s` once per request (sub-second requests are skipped), persisted across reload and resume.                                                                                                                                                                               |
-| Thinking       | Collapsed by default with no transcript row, like CC; `alt+t` expands. Its traces are the spinner byline and the collapsed tool-group summary.                                                                                                                                           |
-| Prompt editor  | CC's `❯` pointer in the editor gutter, recolored with bash mode.                                                                                                                                                                                                                         |
-| Tool rendering | One row per tool call while collapsed: `⏺ name(detail)  result stat`, grouped read-only calls on a single summary row; `ctrl+o` reveals the CC-style `⎿` body — output previews, syntax-highlighted diffs (shiki), full error text.                                                      |
+| Surface        | Behavior                                                                                                                                                                                                                                                                                                             |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Welcome banner | CC's bordered box: pi mark, model, cwd, resumed session id/name when resuming, and the Extensions and Skills pi actually loaded (resolved through pi's package resolver).                                                                                                                                            |
+| Status line    | Model with thinking level (reasoning models), cwd, git branch, context meter, session cost and totals. Coral/teal palette; cwd, then branch, then the thinking badge are shed on narrow terminals so the meter survives; `ctx ?` after compaction when pi cannot vouch for the estimate.                             |
+| Spinner        | CC verb rotation with glimmer, elapsed time, output tokens, and a live thinking byline. Rebuilt from the active theme each tick.                                                                                                                                                                                     |
+| Turn footer    | `✻ Worked for 12s` once per request (sub-second requests are skipped), persisted across reload and resume.                                                                                                                                                                                                           |
+| Thinking       | Collapsed by default with no transcript row, like CC; `alt+t` expands. Its traces are the spinner byline and the collapsed tool-group summary.                                                                                                                                                                       |
+| Prompt editor  | CC's `❯` pointer in the editor gutter, recolored with bash mode.                                                                                                                                                                                                                                                     |
+| Tool rendering | One row per tool call while collapsed: `⏺ name(detail)  result stat`; consecutive read-only calls and bash commands share one summary row (a red failure count is appended when any member failed), and `ctrl+o` reveals the CC-style `⎿` body — output previews, syntax-highlighted diffs (shiki), full error text. |
 
 ### Commands and shortcuts
 
@@ -94,7 +94,7 @@ The package persists its toggles in `~/.pi/settings.json`:
 
 | Key                  | Default | Description                                                                      |
 | -------------------- | ------- | -------------------------------------------------------------------------------- |
-| `groupToolCalls`     | `true`  | Group consecutive read-only tool calls.                                          |
+| `groupToolCalls`     | `true`  | Group consecutive read-only tool calls and bash commands.                        |
 | `ccToolsExtraDetail` | `false` | Extra detail (CC verbose).                                                       |
 | `ccTheme`            | —       | Last `/cc-theme` pick, restored if pi falls back to a built-in theme at startup. |
 | `ccContextBar`       | `"bar"` | Context meter mode: `bar`, `text`, `off`.                                        |

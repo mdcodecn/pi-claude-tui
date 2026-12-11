@@ -46,7 +46,6 @@ import {
 	callSummaryInPath,
 	callSummaryPath,
 	callSummaryPattern,
-	HINT_CTRL_O_EXPAND,
 	moreLines,
 	TOOL_EMPTY_FIND,
 	TOOL_EMPTY_GREP,
@@ -86,7 +85,7 @@ import {
 	toolStatRead,
 	toolStatWrote,
 } from "../messages.js";
-import { italic, type ResolvedPalette, resolvePalette } from "../palette.js";
+import { type ResolvedPalette, resolvePalette } from "../palette.js";
 import {
 	DiffCardComponent,
 	type DiffLine,
@@ -400,9 +399,9 @@ function visualRowsHead(text: string, wrapWidth: number, rows: number): { shown:
 }
 
 /**
- * renderTruncatedContent — head-first visual-row preview with a `… +N lines
- * (ctrl+o to expand)` footer. `rows` is the visual-row budget; `wrapWidth` is
- * the content width (terminal width minus the gutter).
+ * renderTruncatedContent — head-first visual-row preview with a `… 还有 N 行` tail.
+ * `rows` is the visual-row budget; `wrapWidth` is the content width
+ * (terminal width minus the gutter).
  */
 function renderTruncatedContent(
 	text: string,
@@ -410,7 +409,6 @@ function renderTruncatedContent(
 	rows: number,
 	theme: Theme,
 	styleLine: (line: string) => string,
-	options: { expandHint?: boolean } = {},
 ): string {
 	const trimmed = text.replace(/\s+$/, "");
 	if (trimmed === "") return "";
@@ -429,11 +427,7 @@ function renderTruncatedContent(
 
 	let out = shown.map((l) => styleLine(l === "" ? " " : l)).join("\n");
 	if (estimated > 0) {
-		// `… +N lines` + `(ctrl+o to expand)`. The hint is suppressed inside
-		// nested/virtual lists via expandHint:false.
-		const hint = moreLines(estimated);
-		const suffix = options.expandHint === false ? "" : ` ${italic(HINT_CTRL_O_EXPAND)}`;
-		out += `\n${theme.fg("dim", hint)}${suffix}`;
+		out += `\n${theme.fg("dim", moreLines(estimated))}`;
 	}
 	return out;
 }
@@ -884,8 +878,7 @@ function displayPathFor(ctx: RenderContext): (p: string) => string {
 /**
  * The ctrl+o-expanded body shared by read/grep/find/ls: a stat line plus the
  * result rows, budgeted in VISUAL rows at render width. These are already the
- * expanded view, so the ceiling is MAX_RENDER_LINES rather than previewLimit(),
- * and the ctrl+o hint is suppressed.
+ * expanded view, so the ceiling is MAX_RENDER_LINES rather than previewLimit().
  */
 function expandedStatBody(ctx: RenderContext, theme: Theme, key: string, stat: string, lines: string[]): Component {
 	const joined = lines.join("\n");
@@ -894,9 +887,7 @@ function expandedStatBody(ctx: RenderContext, theme: Theme, key: string, stat: s
 		theme,
 		`${key}\u0000${joined.length}\u0000${joined.slice(0, 4096)}`,
 		(contentWidth) => {
-			const body = renderTruncatedContent(joined, contentWidth, MAX_RENDER_LINES, theme, (l) => theme.fg("dim", l), {
-				expandHint: false,
-			});
+			const body = renderTruncatedContent(joined, contentWidth, MAX_RENDER_LINES, theme, (l) => theme.fg("dim", l));
 			return body === "" ? stat : `${stat}\n${body}`;
 		},
 	);
@@ -907,20 +898,14 @@ function groupMemberPreview(m: { status: string; result: unknown }, theme: Theme
 	if (m.status === "pending") return theme.fg("dim", "…");
 	const out = resultText(m.result);
 	if (!out) return "";
-	// Head-first, same direction as the standalone completed result. The group body
-	// is a nested list, so the ctrl+o hint is suppressed.
+	// Head-first, same direction as the standalone completed result.
 	//
 	// This path renders to a plain string (the leader composes one block), so no
 	// render width is available; budget against a nominal width, which bounds a
 	// minified line to a few wrapped rows instead of hundreds.
 	const collected = collectNonEmptyLines(out, previewLimit());
-	return renderTruncatedContent(
-		collected.lines.join("\n"),
-		GROUP_PREVIEW_NOMINAL_WIDTH,
-		previewLimit(),
-		theme,
-		(l) => theme.fg("dim", l),
-		{ expandHint: false },
+	return renderTruncatedContent(collected.lines.join("\n"), GROUP_PREVIEW_NOMINAL_WIDTH, previewLimit(), theme, (l) =>
+		theme.fg("dim", l),
 	);
 }
 
@@ -1110,9 +1095,6 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 							MAX_RENDER_LINES,
 							theme,
 							(l) => theme.fg("dim", l),
-							{
-								expandHint: false,
-							},
 						);
 						return `${theme.fg("dim", TOOL_PROGRESS_BASH)}\n${body}`;
 					}
@@ -1162,9 +1144,6 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 						MAX_RENDER_LINES,
 						theme,
 						(l) => l,
-						{
-							expandHint: false,
-						},
 					);
 					return status ? `${status}\n${body}` : body;
 				});
@@ -1474,7 +1453,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 				setDiffPalette(getPalette(theme));
 				const rowDiff = parseDiff(old, content);
 				const rowStat = renderDiffStatLine(rowDiff.added, rowDiff.removed) || TOOL_STAT_WRITTEN;
-				return collapsedRow(c, theme, label, summary, `${rowStat} ${italic(theme.fg("dim", HINT_CTRL_O_EXPAND))}`);
+				return collapsedRow(c, theme, label, summary, rowStat);
 			}
 
 			if (existedEntry === undefined) {
@@ -1602,13 +1581,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			// 折叠态只占一行：`⏺ 更新(path)  新增 N 行，删除 M 行`，diff 正文留给 ctrl+o。
 			if (!expanded) {
 				const rowStat = stat || TOOL_STAT_APPLIED;
-				return collapsedRow(
-					c,
-					theme,
-					TOOL_LABEL_UPDATE,
-					shortPath(c.cwd, fp),
-					`${rowStat} ${italic(theme.fg("dim", HINT_CTRL_O_EXPAND))}`,
-				);
+				return collapsedRow(c, theme, TOOL_LABEL_UPDATE, shortPath(c.cwd, fp), rowStat);
 			}
 			const key = `edit:${c.toolCallId}:${fp}:${patchDiff ? `p${details!.patch!.length}` : `e${edits.length}:${oldCombined.length}:${newCombined.length}`}:${expanded ? 1 : 0}`;
 

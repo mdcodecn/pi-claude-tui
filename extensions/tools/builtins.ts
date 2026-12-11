@@ -192,7 +192,7 @@ function truncateCommand(command: string): string {
 	return truncateToWidth(flat, MAX_COMMAND_DISPLAY_CHARS, "…");
 }
 
-function summarizeText(text: string, max = 60): string {
+export function summarizeText(text: string, max = 60): string {
 	const flat = text.replace(/\s+/g, " ").trim();
 	// 按终端列而不是码元截：中文一字占 2 列，按长度算会让摘要翻倍超宽。
 	return visibleWidth(flat) > max ? truncateToWidth(flat, max, "…") : flat;
@@ -511,7 +511,7 @@ function getPalette(theme: Theme): ResolvedPalette {
 
 // CC ToolUseLoader — color = isUnresolved ? dim : isError ? 'error' : 'success'.
 // While running the dot blinks on/off.
-function statusDot(ctx: RenderContext, theme: Theme): string {
+export function statusDot(ctx: RenderContext, theme: Theme): string {
 	if (ctx.isError) return theme.fg("error", BLACK_CIRCLE);
 	if (ctx.isPartial) {
 		if (ctx.executionStarted) {
@@ -526,7 +526,7 @@ function statusDot(ctx: RenderContext, theme: Theme): string {
 }
 
 // CC AssistantToolUseMessage — bold default-color name + (summary).
-function toolHeader(tool: string, summary: string, theme: Theme, dot: string): string {
+export function toolHeader(tool: string, summary: string, theme: Theme, dot: string): string {
 	const label = theme.bold(tool);
 	const body = summary ? `${label}(${summary})` : label;
 	return `${dot} ${body}`;
@@ -768,7 +768,7 @@ function oneLineHeader(width: number, dot: string, label: string, summary: strin
 const ROW_OWNER_KEY = "_oneLineRow";
 
 /** 折叠态且结果槽已接管这一行 → 调用槽必须渲染 0 行。 */
-function resultOwnsRow(ctx: RenderContext): boolean {
+export function resultOwnsRow(ctx: RenderContext): boolean {
 	return !ctx.expanded && typeof (ctx.state as Record<string, unknown>)[ROW_OWNER_KEY] === "string";
 }
 
@@ -789,13 +789,13 @@ function claimRow(ctx: RenderContext, key: string): void {
 }
 
 /** 折叠行：`⏺` 状态点 + 工具名 + 参数摘要 + 结果摘要，合成一行。 */
-function collapsedRow(
+export function collapsedRow(
 	ctx: RenderContext,
 	theme: Theme,
 	label: string,
 	summary: string,
 	tail: string,
-): OneLineComponent {
+): Component {
 	const dot = statusDot(ctx, theme);
 	const key = `${theme.name}\u0000${dot}\u0000${label}\u0000${summary}\u0000${tail}`;
 	claimRow(ctx, key);
@@ -857,7 +857,7 @@ function summaryFind(args: unknown): string {
 // Group-aware render slots
 // ---------------------------------------------------------------------------
 
-type RenderContext = {
+export type RenderContext = {
 	state: Record<string, unknown>;
 	lastComponent: unknown;
 	invalidate: () => void;

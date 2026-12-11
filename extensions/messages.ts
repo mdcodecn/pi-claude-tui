@@ -464,6 +464,21 @@ export const TOOL_LABEL_CREATE = "新建";
 export const TOOL_LABEL_UPDATE = "更新";
 export const TOOL_LABEL_EDIT = "编辑";
 export const TOOL_LABEL_MCP = "MCP";
+export const TOOL_LABEL_SUBAGENT = "子代理";
+
+/** subagent 的并行/链式模式没有单一 agent 名可报，括号里只放数量。 */
+export function subagentTasks(count: number): string {
+	return `${count} 个任务`;
+}
+
+export function subagentSteps(count: number): string {
+	return `${count} 步`;
+}
+
+/** 折叠行尾部的轮次，接在子步骤摘要之后。 */
+export function subagentTurns(count: number): string {
+	return `${count} 轮`;
+}
 
 /** 流式进行中的结果行。 */
 export const TOOL_PROGRESS_READ = "读取中…";
@@ -562,9 +577,6 @@ export function moreLines(count: number): string {
 	return `… 还有 ${count} 行`;
 }
 
-/** diff 卡的切换提示（作为提示片段嵌在句子里，不带括号）。 */
-export const HINT_CTRL_O_TOGGLE = "ctrl+o 切换";
-
 // ---------------------------------------------------------------------------
 // 折叠组摘要 tools/collapse.ts
 // ---------------------------------------------------------------------------
@@ -652,14 +664,9 @@ export function diffStatRemoved(boldCount: string): string {
 export const DIFF_STAT_JOINER = "，";
 
 /**
- * diff 卡折叠尾部的三档降级串，宽度由宽到窄，挑选逻辑留在 diff.ts。
- * 第三档压成符号形式，保证极窄终端也放得下。
+ * diff 卡折叠尾部的两档降级串，宽度由宽到窄，挑选逻辑留在 diff.ts。
+ * 窄档压成符号形式，保证极窄终端也放得下。
  */
-export function diffHintLong(remainingLines: number, hiddenHunks: number, toggleHint: string): string {
-	const hunkPart = hiddenHunks > 0 ? `，还有 ${hiddenHunks} 个差异块` : "";
-	return `…（还有 ${remainingLines} 行差异${hunkPart}，${toggleHint}）`;
-}
-
 export function diffHintMedium(remainingLines: number, hiddenHunks: number): string {
 	const hunkPart = hiddenHunks > 0 ? `，还有 ${hiddenHunks} 个差异块` : "";
 	return `…（还有 ${remainingLines} 行${hunkPart}）`;

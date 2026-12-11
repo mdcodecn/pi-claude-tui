@@ -1,0 +1,169 @@
+/**
+ * subagent 工具的折叠行。
+ *
+ * subagent 由别的扩展注册，同名 registerTool 抢不到它（宿主按「先注册者赢」
+ * 收集工具），所以走 registerToolRenderer：折叠态换成 CC 的一行摘要，展开态整块
+ * 交回原渲染器。行本身复用 builtins.ts 的折叠件，样式只有一份来源。
+ *
+ * 子 agent 跑在 `pi --mode json -p` 子进程里，父进程只回收 message_end 事件，
+ * 因此这里统计的是 details 里回放的子步骤，不是宿主实时执行的工具调用。
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { subagentSteps, subagentTasks, subagentTurns, TOOL_LABEL_SUBAGENT } from "../messages.js";
+import { bold, fg, resolveThemePalette } from "../palette.js";
+import { collapsedRow, type RenderContext, resultOwnsRow, statusDot, summarizeText, toolHeader } from "./builtins.js";
+import { type CollapsedGroup, classifyToolCall, collapsedSummary } from "./collapse.js";
+import { makeText } from "./grouping.js";
+
+/** subagent 扩展塞进 details 的东西，跨扩展只能按形状读。 */
+interface ChildResult {
+	status?: string;
+	messages?: unknown[];
+	usage?: { turns?: number };
+}
+
+interface SubagentParams {
+	agent?: string;
+	task?: string;
+	tasks?: unknown[];
+	chain?: unknown[];
+}
+
+/** 有结果才接管这一行：并行/链式的空 results 只出现在报错早退时，原文交给用户更有用。 */
+function readDetails(details: unknown): ChildResult[] | undefined {
+	if (typeof details !== "object" || details === null) return undefined;
+	const results = (details as { results?: unknown }).results;
+	if (!Array.isArray(results) || results.length === 0) return undefined;
+	return results as ChildResult[];
+}
+
+/** 子 agent 里的工具调用：只取助手消息上声明的名字与参数。 */
+function childToolCalls(result: ChildResult): { name: string; args: unknown }[] {
+	const calls: { name: string; args: unknown }[] = [];
+	for (const message of result.messages ?? []) {
+		if (typeof message !== "object" || message === null) continue;
+		const msg = message as { role?: string; content?: unknown };
+		if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+		for (const part of msg.content) {
+			if (typeof part !== "object" || part === null) continue;
+			const p = part as { type?: string; name?: unknown; arguments?: unknown };
+			if (p.type === "toolCall" && typeof p.name === "string") calls.push({ name: p.name, args: p.arguments });
+		}
+	}
+	return calls;
+}
+
+/**
+ * 把子步骤折成 collapsedSummary 认识的计数组。分类沿用 collapse.ts，所以「搜索/读取/
+ * 列出」的口径和主会话的分组行完全一致；未识别的工具名不计数，轮次会把它显出来。
+ * 子 agent 的思考时长没进 details，thinkingMs 固定 0（摘要侧有 1 秒门槛，本来也不显示）。
+ */
+function toCollapsedGroup(results: ChildResult[]): CollapsedGroup {
+	const mcpServers: string[] = [];
+	const counts = { search: 0, read: 0, list: 0, bash: 0, mcp: 0, failed: 0 };
+	let running = false;
+	for (const result of results) {
+		if (result.status === "pending" || result.status === "running") running = true;
+		else if (result.status === "failed" || result.status === "aborted") counts.failed += 1;
+		for (const call of childToolCalls(result)) {
+			switch (classifyToolCall(call.name, call.args)?.kind) {
+				case "search":
+					counts.search += 1;
+					break;
+				case "read":
+					counts.read += 1;
+					break;
+				case "list":
+					counts.list += 1;
+					break;
+				case "bash":
+					counts.bash += 1;
+					break;
+				case "mcp": {
+					counts.mcp += 1;
+					const server = classifyToolCall(call.name, call.args)?.server;
+					if (server !== undefined && !mcpServers.includes(server)) mcpServers.push(server);
+					break;
+				}
+			}
+		}
+	}
+	return {
+		searchCount: counts.search,
+		readCount: counts.read,
+		listCount: counts.list,
+		bashCount: counts.bash,
+		mcpCallCount: counts.mcp,
+		mcpServers,
+		thinkingMs: 0,
+		running,
+		active: running,
+		failedCount: counts.failed,
+	};
+}
+
+/** 括号里的摘要：单代理报名字带任务，并行/链式只报数量（没有单一 agent 名可说）。 */
+function callSummary(args: unknown): string {
+	const a = (typeof args === "object" && args !== null ? args : {}) as SubagentParams;
+	if (a.chain?.length) return subagentSteps(a.chain.length);
+	if (a.tasks?.length) return subagentTasks(a.tasks.length);
+	const agent = a.agent ?? "";
+	const task = a.task ? summarizeText(a.task) : "";
+	if (!agent) return task;
+	return task ? `${agent} ${task}` : agent;
+}
+
+function totalTurns(results: ChildResult[]): number {
+	let turns = 0;
+	for (const result of results) turns += result.usage?.turns ?? 0;
+	return turns;
+}
+
+export function registerSubagentRenderer(pi: ExtensionAPI): void {
+	pi.registerToolRenderer((toolName, next) => {
+		if (toolName !== "subagent") return undefined;
+		// subagent 自己的渲染器，展开态原样交回。
+		const base = next();
+
+		return {
+			// 折叠行要贴左缘，与内置工具的 self shell 对齐；宿主在渲染前读一次
+			// renderShell，不随 ctrl+o 变化，所以展开态也走 self。
+			renderShell: "self",
+
+			renderCall(args, theme, ctx) {
+				const c = ctx as unknown as RenderContext;
+				if (c.expanded) return base?.renderCall ? base.renderCall(args, theme, ctx) : makeText(c.lastComponent, "");
+				// 结果槽已认领这一行 → 调用槽退让，否则同一次调用画两行。
+				if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
+				return makeText(
+					c.lastComponent,
+					toolHeader(TOOL_LABEL_SUBAGENT, callSummary(args), theme, statusDot(c, theme)),
+				);
+			},
+
+			renderResult(result, options, theme, ctx) {
+				const c = ctx as unknown as RenderContext;
+				if (!options.expanded) {
+					const results = readDetails(result.details);
+					if (results) {
+						const group = toCollapsedGroup(results);
+						const palette = resolveThemePalette(theme);
+						const summary = collapsedSummary(
+							group,
+							(count) => bold(String(count)),
+							(text) => fg(palette.cc.error, text),
+						);
+						const turns = totalTurns(results);
+						const fragments = [summary];
+						if (turns > 0) fragments.push(subagentTurns(turns));
+						// 与分组行同则：落定的摘要整条转暗，进行中的保持原色。
+						const tail = group.active ? fragments.join(" · ") : theme.fg("dim", fragments.join(" · "));
+						return collapsedRow(c, theme, TOOL_LABEL_SUBAGENT, callSummary(c.args), tail);
+					}
+				}
+				return base?.renderResult ? base.renderResult(result, options, theme, ctx) : makeText(c.lastComponent, "");
+			},
+		};
+	});
+}

@@ -3,7 +3,7 @@
  *
  *   themes/   CC color themes (JSON, loaded by pi)
  *   chrome    banner, spinner, status line, turn footer, prompt pointer
- *   tools/    CC-style tool rendering (builtins, diff, grouping)
+ *   tools/    CC-style tool rendering (builtins, diff, grouping, subagent)
  *   thinking  CC-style thinking title, collapsed body, spinner byline
  *
  * Everything here uses pi's public extension API. host-patches.ts adds two
@@ -20,6 +20,7 @@ import { registerStatusLine } from "./status-line.js";
 import { registerThinking } from "./thinking.js";
 import { registerBuiltins } from "./tools/builtins.js";
 import { registerGrouping } from "./tools/grouping.js";
+import { registerSubagentRenderer } from "./tools/subagent.js";
 import { registerTurnFooter } from "./turn-footer.js";
 
 export default function (pi: ExtensionAPI) {
@@ -36,6 +37,7 @@ export default function (pi: ExtensionAPI) {
 	// Tool rendering
 	registerGrouping(pi);
 	registerBuiltins(pi);
+	registerSubagentRenderer(pi);
 
 	// Thinking: markdown transformer, hidden label, spinner byline
 	registerThinking(pi);

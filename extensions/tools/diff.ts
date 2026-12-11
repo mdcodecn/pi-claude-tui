@@ -13,13 +13,11 @@ import {
 	DIFF_HEADER_OLD,
 	DIFF_NO_CHANGES,
 	DIFF_STAT_JOINER,
-	diffHintLong,
 	diffHintMedium,
 	diffHintShort,
 	diffHunks,
 	diffStatAdded,
 	diffStatRemoved,
-	HINT_CTRL_O_TOGGLE,
 } from "../messages.js";
 import {
 	BG_DEFAULT,
@@ -116,7 +114,6 @@ export interface DiffRenderOptions {
 	maxLines?: number;
 	language?: string;
 	highlight?: DiffHighlighter;
-	toggleHint?: string;
 }
 
 function tabs(text: string): string {
@@ -374,19 +371,9 @@ export function renderDiffStatLine(added: number, removed: number): string {
 	return parts.join(DIFF_STAT_JOINER);
 }
 
-export function collapsedDiffHint(
-	remainingLines: number,
-	hiddenHunks: number,
-	width = 80,
-	toggleHint = HINT_CTRL_O_TOGGLE,
-): string {
-	// 三档降级：终端容不下长句就逐档缩短，最后只剩一个省略号。
-	const candidates = [
-		diffHintLong(remainingLines, hiddenHunks, toggleHint),
-		diffHintMedium(remainingLines, hiddenHunks),
-		diffHintShort(remainingLines, hiddenHunks),
-		"…",
-	];
+export function collapsedDiffHint(remainingLines: number, hiddenHunks: number, width = 80): string {
+	// 两档降级：终端容不下宽句就换短句，最后只剩一个省略号。
+	const candidates = [diffHintMedium(remainingLines, hiddenHunks), diffHintShort(remainingLines, hiddenHunks), "…"];
 	for (const candidate of candidates) {
 		if (visibleWidth(candidate) <= width) return candidate;
 	}
@@ -953,7 +940,7 @@ export function renderUnified(
 	out.push(diffDashedRule(s, width));
 	if (diff.lines.length > visible.length) {
 		// The 2-space indent is part of the width budget (callers prefix it).
-		const hint = collapsedDiffHint(diff.lines.length - visible.length, 0, width - 2, options.toggleHint);
+		const hint = collapsedDiffHint(diff.lines.length - visible.length, 0, width - 2);
 		out.push(`${s.BG_BASE}${s.FG_DIM}  ${hint}${D_RST}`);
 	}
 	return out;
@@ -1092,7 +1079,7 @@ export function renderSplit(
 	out.push(`${diffDashedRule(s, half)}${s.FG_RULE}┊${D_RST}${diffDashedRule(s, half)}`);
 	if (rows.length > visible.length) {
 		// The 2-space indent is part of the width budget (callers prefix it).
-		const hint = collapsedDiffHint(rows.length - visible.length, 0, width - 2, options.toggleHint);
+		const hint = collapsedDiffHint(rows.length - visible.length, 0, width - 2);
 		out.push(`${s.BG_BASE}${s.FG_DIM}  ${hint}${D_RST}`);
 	}
 	return out;

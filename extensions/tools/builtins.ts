@@ -183,7 +183,7 @@ function expandedPreviewBudget(members: number): number {
 // Text helpers
 // ---------------------------------------------------------------------------
 
-function shortPath(cwd: string, filePath: string): string {
+export function shortPath(cwd: string, filePath: string): string {
 	if (!filePath) return "";
 	let rel: string;
 	try {
@@ -989,6 +989,11 @@ function renderGroupResult(toolCallId: string, ctx: RenderContext): string | und
 // Tool registrations
 // ---------------------------------------------------------------------------
 
+/**
+ * 每个工具都以 defaultActive: false 注册：本包替换的是渲染，不是工具选择。
+ * 若不这样，注册即激活会把 settings 里已经关掉的内置工具重新塞回模型的工具集，
+ * 让 defaultTools / --tools 失效。激活与否交给宿主，保持唯一真源。
+ */
 export function registerBuiltins(pi: ExtensionAPI): void {
 	const cwd = process.cwd();
 
@@ -998,6 +1003,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "read",
 		label: "read",
+		defaultActive: false,
 		description: readTool.description,
 		// Forward the builtin's system-prompt contributions: without them the
 		// "Available tools" snippet and the read guidelines vanish from the default
@@ -1080,6 +1086,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "bash",
 		label: "bash",
+		defaultActive: false,
 		description: bashTool.description,
 		promptSnippet: bashTool.promptSnippet, // forward the builtin's system-prompt contributions.
 		promptGuidelines: bashTool.promptGuidelines,
@@ -1209,6 +1216,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "grep",
 		label: "grep",
+		defaultActive: false,
 		description: grepTool.description,
 		promptSnippet: grepTool.promptSnippet, // forward the builtin's system-prompt contributions.
 		promptGuidelines: grepTool.promptGuidelines,
@@ -1265,6 +1273,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "find",
 		label: "find",
+		defaultActive: false,
 		description: findTool.description,
 		promptSnippet: findTool.promptSnippet, // forward the builtin's system-prompt contributions.
 		promptGuidelines: findTool.promptGuidelines,
@@ -1317,6 +1326,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "ls",
 		label: "ls",
+		defaultActive: false,
 		description: lsTool.description,
 		promptSnippet: lsTool.promptSnippet, // forward the builtin's system-prompt contributions.
 		promptGuidelines: lsTool.promptGuidelines,
@@ -1400,6 +1410,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "write",
 		label: "write",
+		defaultActive: false,
 		description: writeTool.description,
 		promptSnippet: writeTool.promptSnippet, // forward the builtin's system-prompt contributions.
 		promptGuidelines: writeTool.promptGuidelines,
@@ -1573,6 +1584,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "edit",
 		label: "edit",
+		defaultActive: false,
 		description: editTool.description,
 		promptSnippet: editTool.promptSnippet, // forward the builtin's system-prompt contributions.
 		promptGuidelines: editTool.promptGuidelines,

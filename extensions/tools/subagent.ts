@@ -11,7 +11,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { subagentSteps, subagentTasks, subagentTurns, TOOL_LABEL_SUBAGENT } from "../messages.js";
+import { subagentSteps, subagentTasks, subagentTurns, TOOL_ERR_GENERIC, TOOL_LABEL_SUBAGENT } from "../messages.js";
 import { bold, fg, resolveThemePalette } from "../palette.js";
 import { collapsedRow, type RenderContext, resultOwnsRow, statusDot, summarizeText, toolHeader } from "./builtins.js";
 import { type CollapsedGroup, classifyToolCall, collapsedSummary, formatDuration } from "./collapse.js";
@@ -31,7 +31,7 @@ interface SubagentParams {
 	chain?: unknown[];
 }
 
-/** 有结果才接管这一行：并行/链式的空 results 只出现在报错早退时，原文交给用户更有用。 */
+/** 有完整回放才能算子步骤摘要；无 results 的错误结果（中断轮次/早退）走下面的降级折叠。 */
 function readDetails(details: unknown): ChildResult[] | undefined {
 	if (typeof details !== "object" || details === null) return undefined;
 	const results = (details as { results?: unknown }).results;
@@ -191,6 +191,18 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 						if (took !== undefined) fragments.push(formatDuration(took));
 						// 与落定的分组行同则：摘要整条转暗。
 						const tail = theme.fg("dim", fragments.join(" · "));
+						return collapsedRow(c, theme, TOOL_LABEL_SUBAGENT, callSummary(c.args), tail);
+					}
+					// 恢复时被中断/报错的那轮，宿主用合成文本冒充结果（无 details），并行/链式早退
+					// 同理。交回原渲染器会碎成裸文本块，这里仍折成一行：错误原文压成尾巴，
+					// ctrl+o 展开才看全。非错误的无 details 形态未知，不接管。
+					if (c.isError) {
+						const text =
+							(result.content as Array<{ type: string; text?: string }> | undefined)
+								?.filter((b) => b.type === "text")
+								.map((b) => b.text ?? "")
+								.join(" ") ?? "";
+						const tail = theme.fg("error", summarizeText(text, 200) || TOOL_ERR_GENERIC);
 						return collapsedRow(c, theme, TOOL_LABEL_SUBAGENT, callSummary(c.args), tail);
 					}
 				}

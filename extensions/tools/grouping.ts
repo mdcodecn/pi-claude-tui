@@ -12,7 +12,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	callSummaryInPath,
 	TOOL_LABEL_BASH,
@@ -422,9 +422,10 @@ function groupOf(toolCallId: string): GroupInfo | undefined {
 	);
 }
 
-/** Cap retained arg strings for archived members: glance lines truncate to ~72
- *  chars, so a 512-char ceiling loses nothing visible and keeps a huge command
- *  or path from staying resident for the session. */
+/** Cap retained arg strings for archived members: glance lines truncate to the
+ *  terminal width, so a 512-char ceiling loses nothing visible on any sane
+ *  terminal and keeps a huge command or path from staying resident for the
+ *  session. */
 function capArgs(args: unknown): unknown {
 	if (typeof args !== "object" || args === null) return args;
 	const out: Record<string, unknown> = {};
@@ -897,8 +898,10 @@ export function getGroupRenderInfo(toolCallId: string, expanded: boolean): Group
 // CC figures.ts: BLACK_CIRCLE = darwin ? '⏺' : '●'.
 const BLACK_CIRCLE = process.platform === "darwin" ? "⏺" : "●";
 
-// Glance-line bash command budget; truncation appends `…`.
-const GLANCE_COMMAND_MAX = 72;
+// Glance-line bash 摘要的头部开销（可视列）：树前缀 + 状态点 + 工具名 + 括号；
+// 预算改用终端实际宽度扣除这部分，宽屏就不再把命令硬切在固定字符数。
+const GLANCE_HEAD_COLUMNS = 12;
+const GLANCE_COMMAND_MIN = 24;
 
 function statusDot(status: ToolStatus, theme: Theme): string {
 	switch (status) {
@@ -1102,9 +1105,10 @@ function toolSummary(m: ToolRecord, displayPath: (p: string) => string): string 
 		case "bash": {
 			if (typeof args.command !== "string") return "";
 			// Collapse whitespace, then truncate WITH an ellipsis so a long command
-			// reads as truncated rather than as ending at 72 chars.
+			// reads as truncated rather than as ending at the budget.
 			const flat = args.command.replace(/\s+/g, " ").trim();
-			return flat.length > GLANCE_COMMAND_MAX ? `${flat.slice(0, GLANCE_COMMAND_MAX - 1)}…` : flat;
+			const budget = Math.max(GLANCE_COMMAND_MIN, (process.stdout.columns ?? 80) - GLANCE_HEAD_COLUMNS);
+			return visibleWidth(flat) > budget ? truncateToWidth(flat, budget, "…") : flat;
 		}
 		case "grep":
 		case "find": {

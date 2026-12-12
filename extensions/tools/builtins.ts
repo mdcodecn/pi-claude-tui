@@ -137,8 +137,9 @@ const MAX_DIFF_FILE_BYTES = 1_048_576; // 1 MiB
 // not keep one old-file copy per toolCallId forever.
 const MAX_WRITE_SNAPSHOTS = 64;
 
-// CC terminal.ts MAX_LINES_TO_SHOW = 3. 折叠态已不再吃这个预算（一次调用只有
-// 一行），它现在只约束 ctrl+o 展开后的组内成员预览：按可视行计，head-first。
+// 批量执行中（未展开）的组内成员预览行数，对齐 CC terminal.ts MAX_LINES_TO_SHOW。
+// ctrl+o 展开后不再吃这个定值，而是按终端可用高度铺满（见 expandedPreviewBudget），
+// 它退为展开态的最小预算。
 const PREVIEW_LINES = 3;
 // extra detail ≈ CC's verbose: effectively no truncation, bounded only by pi's
 // own 2000-row/50KB tool-layer truncation.
@@ -150,17 +151,32 @@ const EXTRA_DETAIL_LINES = 12000;
 const STREAM_PREVIEW_ROWS = 5;
 
 // The expanded-group glance body is composed into one string by the leader, so
-// no render width reaches it. 80 columns only affects where a long row wraps,
-// not the row budget itself.
-const GROUP_PREVIEW_NOMINAL_WIDTH = 80;
+// no render width reaches it; the fallback 80 columns only applies when stdout
+// is not a tty.
+const GROUP_PREVIEW_FALLBACK_WIDTH = 80;
+// 展开预算的扣项：编辑器、状态栏与留白大约占这么多终端行。
+const EXPANDED_ROWS_RESERVE = 8;
 
 let extraDetail = false;
 export function setExtraDetail(v: boolean): void {
 	extraDetail = v;
 }
 
-function previewLimit(): number {
-	return extraDetail ? EXTRA_DETAIL_LINES : PREVIEW_LINES;
+/** 分组预览按实际终端宽度数折行：leader 拼串时拿不到 render(width)。 */
+function groupPreviewWidth(): number {
+	return Math.max(40, (process.stdout.columns ?? GROUP_PREVIEW_FALLBACK_WIDTH) - 2);
+}
+
+/**
+ * 展开态每个成员的行数预算：把终端一屏的剩余高度摊给所有成员（成员头行
+ * 一并扣掉），有空间就多显示、装不下的部分交给滚动条，上限与独立路径同
+ * 为 MAX_RENDER_LINES。非 tty（rows 未知）时按 24 行终端估。
+ */
+function expandedPreviewBudget(members: number): number {
+	if (extraDetail) return EXTRA_DETAIL_LINES;
+	const rows = process.stdout.rows ?? 24;
+	const per = Math.floor((rows - EXPANDED_ROWS_RESERVE - members) / Math.max(1, members));
+	return Math.min(MAX_RENDER_LINES, Math.max(PREVIEW_LINES, per));
 }
 
 // ---------------------------------------------------------------------------
@@ -788,6 +804,21 @@ function claimRow(ctx: RenderContext, key: string): void {
 	queueMicrotask(() => ctx.invalidate());
 }
 
+const GEOM_KEY = "_groupGeom";
+
+/**
+ * 分组预览的串拼直接读 stdout 的宽高算预算；resize 后宿主只会重调
+ * render(width) 而不会重跑 renderCall，拼好的串会停在旧尺寸。检测到几何变化
+ * 就补一次 invalidate 让本组重拼；同尺寸不重复，不会自循环。
+ */
+function invalidateOnGeometryChange(ctx: RenderContext): void {
+	const st = ctx.state as Record<string, unknown>;
+	const geom = `${process.stdout.columns ?? 0}x${process.stdout.rows ?? 0}`;
+	if (st[GEOM_KEY] === geom) return;
+	st[GEOM_KEY] = geom;
+	queueMicrotask(() => ctx.invalidate());
+}
+
 /** 折叠行：`⏺` 状态点 + 工具名 + 参数摘要 + 结果摘要，合成一行。 */
 export function collapsedRow(
 	ctx: RenderContext,
@@ -878,7 +909,7 @@ function displayPathFor(ctx: RenderContext): (p: string) => string {
 /**
  * The ctrl+o-expanded body shared by read/grep/find/ls: a stat line plus the
  * result rows, budgeted in VISUAL rows at render width. These are already the
- * expanded view, so the ceiling is MAX_RENDER_LINES rather than previewLimit().
+ * expanded view, so the ceiling is MAX_RENDER_LINES.
  */
 function expandedStatBody(ctx: RenderContext, theme: Theme, key: string, stat: string, lines: string[]): Component {
 	const joined = lines.join("\n");
@@ -893,8 +924,13 @@ function expandedStatBody(ctx: RenderContext, theme: Theme, key: string, stat: s
 	);
 }
 
-/** The per-member result line for an expanded group's glance preview. */
-function groupMemberPreview(m: { status: string; result: unknown; partialText?: string }, theme: Theme): string {
+/** The per-member result line for an expanded group's glance preview.
+ *  展开态的行数预算随终端高度与成员数变化，所以预算由调用方算好传入。 */
+function groupMemberPreview(
+	m: { status: string; result: unknown; partialText?: string },
+	theme: Theme,
+	rows: number,
+): string {
 	if (m.status === "pending") {
 		// 批内运行中的成员：尾窗对齐独立 bash 的实时预览（CC 固定 5 行尾巴），
 		// 还没有输出可显时只留省略号，不把预览块撑成空行。
@@ -905,13 +941,15 @@ function groupMemberPreview(m: { status: string; result: unknown; partialText?: 
 	}
 	const out = resultText(m.result);
 	if (!out) return "";
-	// Head-first, same direction as the standalone completed result.
+	// Head-first, same direction as the standalone completed result: collect ALL
+	// non-empty lines and let renderTruncatedContent cut the head budget. 旧版把
+	// rows 传进了 collectNonEmptyLines 的尾窗参数，展开看到的是输出末尾几行。
 	//
 	// This path renders to a plain string (the leader composes one block), so no
-	// render width is available; budget against a nominal width, which bounds a
-	// minified line to a few wrapped rows instead of hundreds.
-	const collected = collectNonEmptyLines(out, previewLimit());
-	return renderTruncatedContent(collected.lines.join("\n"), GROUP_PREVIEW_NOMINAL_WIDTH, previewLimit(), theme, (l) =>
+	// render width reaches it; budget against the terminal width read from stdout,
+	// which bounds a minified line to a few wrapped rows instead of hundreds.
+	const collected = collectNonEmptyLines(out);
+	return renderTruncatedContent(collected.lines.join("\n"), groupPreviewWidth(), rows, theme, (l) =>
 		theme.fg("dim", l),
 	);
 }
@@ -932,7 +970,10 @@ function renderGroupCall(toolCallId: string, theme: Theme, ctx: RenderContext): 
 	// Expanded phase: the leader's renderCall draws the WHOLE group — glance lines
 	// plus each member's result preview. renderResult returns "" so the group is
 	// not drawn twice (pi runs renderCall and renderResult unconditionally).
-	return renderGroupPreview(info, theme, displayPathFor(ctx), (m) => groupMemberPreview(m, theme));
+	// 只有用户展开才按终端高度铺行；批量执行中的 hold 相位仍守紧凑预览。
+	invalidateOnGeometryChange(ctx);
+	const rows = ctx.expanded ? expandedPreviewBudget(info.group.members.length) : PREVIEW_LINES;
+	return renderGroupPreview(info, theme, displayPathFor(ctx), (m) => groupMemberPreview(m, theme, rows));
 }
 
 function renderGroupResult(toolCallId: string, ctx: RenderContext): string | undefined {

@@ -6,7 +6,8 @@
  * 折叠态下每个工具调用只占一行：`⏺ 工具名(参数摘要)  结果摘要`，由结果槽渲染，
  * 调用槽读到认领标记后退让成 0 行（宿主对空文本返回 []，不残留空行）。宽度在
  * render(width) 里才知道，所以整行按可视列截断，绝不折行。流式期间同样只有一
- * 行：调用头的 `（N 行）` 计数承担进度反馈。
+ * 行：调用头的 `（N 行）` 计数承担进度反馈。一个调用要交代多行（subagent 的
+ * 每个子任务一行）就走 claimedRows，拼法与截断规则只有一份。
  *
  * ctrl+o 展开回到 CC 形态：`⏺` 调用头 + `⎿` 结果体（bash 输出预览、write/edit
  * diff 卡、完整报错原文）。分组只读调用由 grouping.ts 折成一行摘要。
@@ -137,9 +138,7 @@ const MAX_DIFF_FILE_BYTES = 1_048_576; // 1 MiB
 // not keep one old-file copy per toolCallId forever.
 const MAX_WRITE_SNAPSHOTS = 64;
 
-// 批量执行中（未展开）的组内成员预览行数，对齐 CC terminal.ts MAX_LINES_TO_SHOW。
-// ctrl+o 展开后不再吃这个定值，而是按终端可用高度铺满（见 expandedPreviewBudget），
-// 它退为展开态的最小预算。
+/** 展开态组内预览的最小行数（展开预算随终端高度增长，见 expandedPreviewBudget）。 */
 const PREVIEW_LINES = 3;
 // extra detail ≈ CC's verbose: effectively no truncation, bounded only by pi's
 // own 2000-row/50KB tool-layer truncation.
@@ -214,7 +213,7 @@ export function summarizeText(text: string, max = 60): string {
 	return visibleWidth(flat) > max ? truncateToWidth(flat, max, "…") : flat;
 }
 
-function resultText(result: unknown): string {
+export function resultText(result: unknown): string {
 	const r = result as { content?: Array<{ type: string; text?: string }> } | undefined;
 	if (!r || !Array.isArray(r.content)) return "";
 	return r.content
@@ -541,18 +540,22 @@ export function statusDot(ctx: RenderContext, theme: Theme): string {
 	return theme.fg("success", BLACK_CIRCLE);
 }
 
+/** CC AssistantToolUseMessage — bold default-color name + (summary)，不带状态点。 */
+export function toolBody(tool: string, summary: string, theme: Theme): string {
+	const label = theme.bold(tool);
+	return summary ? `${label}(${summary})` : label;
+}
+
 // CC AssistantToolUseMessage — bold default-color name + (summary).
 export function toolHeader(tool: string, summary: string, theme: Theme, dot: string): string {
-	const label = theme.bold(tool);
-	const body = summary ? `${label}(${summary})` : label;
-	return `${dot} ${body}`;
+	return `${dot} ${toolBody(tool, summary, theme)}`;
 }
 
 // ---------------------------------------------------------------------------
 // Result prefix: `  ⎿  ` first line, 5-space continuation
 // ---------------------------------------------------------------------------
 
-function withResultLead(theme: Theme, text: string): string {
+export function withResultLead(theme: Theme, text: string): string {
 	const lead = theme.fg("dim", RESULT_LEAD);
 	return `${lead}${text}`;
 }
@@ -716,20 +719,21 @@ function liveLineCountTrailing(ctx: RenderContext, theme: Theme): string {
 }
 
 // ---------------------------------------------------------------------------
-// One-line mode: a collapsed tool call occupies exactly one visual row
+// One-line mode: a collapsed tool call occupies one visual row per entry
 // ---------------------------------------------------------------------------
 
 /**
  * 承载折叠行的组件。`Text` 会 word-wrap、`CachedTextComponent` 会按 `⎿` 悬挂缩进
- * 折行，两者都可能把长命令/长路径推成两行，所以整行只能在这里按 width 截断。
+ * 折行，两者都可能把长命令/长路径推成两行，所以每一行只能在这里按 width 截断。
+ * 一个块可以装多行（subagent 给每个子任务一行），行与行各自截断、互不牵连。
  */
-class OneLineComponent implements Component {
-	private build: (width: number) => string = () => "";
+class RowBlockComponent implements Component {
+	private build: (width: number) => string[] = () => [];
 	private key = "";
 	private cachedWidth = -1;
 	private cachedLines: string[] | undefined;
 	/** `key` 覆盖全部输入（含主题名）；不变时同一宽度的缓存跨帧存活。 */
-	setBuild(key: string, build: (width: number) => string): void {
+	setBuild(key: string, build: (width: number) => string[]): void {
 		this.build = build;
 		if (this.key === key) return;
 		this.key = key;
@@ -737,10 +741,9 @@ class OneLineComponent implements Component {
 	}
 	render(width: number): string[] {
 		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
-		const line = this.build(Math.max(1, Math.floor(width)));
 		this.cachedWidth = width;
-		// 一行是硬约定：build 只准返回单行，这里也只可能交回 0 或 1 行。
-		this.cachedLines = line === "" ? [] : [line];
+		// 空行不占位：调用槽退让、任务还没开跑这些形态都该是 0 行，而不是留空行。
+		this.cachedLines = this.build(Math.max(1, Math.floor(width))).filter((line) => line !== "");
 		return this.cachedLines;
 	}
 	invalidate(): void {
@@ -749,11 +752,16 @@ class OneLineComponent implements Component {
 	}
 }
 
-function oneLine(last: unknown, key: string, build: (width: number) => string): OneLineComponent {
+function rowBlock(last: unknown, key: string, build: (width: number) => string[]): RowBlockComponent {
 	// 与 cachedText 同款 instanceof 守卫：ctrl+o 会在同一槽位换组件类型。
-	const c = last instanceof OneLineComponent ? last : new OneLineComponent();
+	const c = last instanceof RowBlockComponent ? last : new RowBlockComponent();
 	c.setBuild(key, build);
 	return c;
+}
+
+/** 单行槽位：build 只准交回一行（宿主示例渲染器和分组 leader 走这条）。 */
+function oneLine(last: unknown, key: string, build: (width: number) => string): RowBlockComponent {
+	return rowBlock(last, key, (width) => [build(width)]);
 }
 
 /** 拼 `⏺ 工具名(参数摘要)  结果摘要`，并按可用列截到一行。 */
@@ -777,24 +785,48 @@ function oneLineHeader(width: number, dot: string, label: string, summary: strin
 	return truncateToWidth(full, width, "…");
 }
 
+/** 折叠块里的一行：状态点（含颜色）、粗体标签、参数摘要、结果尾巴，拼法见 oneLineHeader。 */
+export type CollapsedRow = {
+	dot: string;
+	label: string;
+	summary: string;
+	tail: string;
+};
+
+/** 缓存键覆盖主题名和全部行的内容——状态点一闪、计数一变就得重拼。 */
+function rowsKey(theme: Theme, rows: readonly CollapsedRow[]): string {
+	return `${theme.name}\u0000${rows.map((r) => `${r.dot}\u0001${r.label}\u0001${r.summary}\u0001${r.tail}`).join("\u0002")}`;
+}
+
+/**
+ * 折叠块：一行或多行，每行都按 oneLineHeader 的同一优先级截断，绝不折行。不认领行槽，
+ * 只在 claimedRows 内部用。
+ */
+function collapsedRows(ctx: RenderContext, theme: Theme, rows: readonly CollapsedRow[]): Component {
+	const key = rowsKey(theme, rows);
+	return rowBlock(ctx.lastComponent, key, (width) =>
+		rows.map((r) => oneLineHeader(width, r.dot, r.label, r.summary, r.tail)),
+	);
+}
+
 /**
  * 结果槽认领这一行时写进 renderer state 的标记。宿主 call/result 两个渲染槽共享
  * 同一个 state 对象，按 toolCallId 天然隔离（见 tool-execution.js 的 rendererState）。
  */
 const ROW_OWNER_KEY = "_oneLineRow";
 
-/** 折叠态且结果槽已接管这一行 → 调用槽必须渲染 0 行。 */
+/** 折叠态且结果槽已接管这一行（或这一整块）→ 调用槽必须渲染 0 行。 */
 export function resultOwnsRow(ctx: RenderContext): boolean {
 	return !ctx.expanded && typeof (ctx.state as Record<string, unknown>)[ROW_OWNER_KEY] === "string";
 }
 
 /**
- * 结果槽声明这一行归它。宿主每轮先 renderCall 再 renderResult，所以结果刚到达的
- * 那一帧调用头先画了一行，需要重绘一次让调用槽退让。同一 key 不再重绘——
- * ctx.invalidate() 会重跑两个渲染器，没守卫就是自循环（_wwkDone 那条注释写的就
- * 是这个坑）。
+ * 结果槽声明这一行（这一整块）归它。宿主每轮先 renderCall 再 renderResult，所以结果刚到达的
+ * 那一帧调用头先画了一行，需要重绘一次让调用槽退让。整条隐去（结果槽交回 0 行）时也用它
+ * 认领，调用槽照样退让。同一 key 不再重绘——ctx.invalidate() 会重跑两个渲染器，没守卫就是
+ * 自循环（_wwkDone 那条注释写的就是这个坑）。
  */
-function claimRow(ctx: RenderContext, key: string): void {
+export function claimRow(ctx: RenderContext, key: string): void {
 	const st = ctx.state as Record<string, unknown>;
 	if (st[ROW_OWNER_KEY] === key) return;
 	st[ROW_OWNER_KEY] = key;
@@ -802,6 +834,12 @@ function claimRow(ctx: RenderContext, key: string): void {
 	// 接着 addChild 的，外层那次 resultRenderer 的返回值会在重入之后追加一份，同一行
 	// 被画两遍。微任务在当前同步栈清空后才跑，那一帧已经结束。
 	queueMicrotask(() => ctx.invalidate());
+}
+
+/** 结果槽认领这个折叠块：调用槽读到标记后退让成 0 行，块里第一行就是它的调用头。 */
+export function claimedRows(ctx: RenderContext, theme: Theme, rows: readonly CollapsedRow[]): Component {
+	claimRow(ctx, rowsKey(theme, rows));
+	return collapsedRows(ctx, theme, rows);
 }
 
 const GEOM_KEY = "_groupGeom";
@@ -819,7 +857,7 @@ function invalidateOnGeometryChange(ctx: RenderContext): void {
 	queueMicrotask(() => ctx.invalidate());
 }
 
-/** 折叠行：`⏺` 状态点 + 工具名 + 参数摘要 + 结果摘要，合成一行。 */
+/** 折叠行：`⏺` 状态点 + 工具名 + 参数摘要 + 结果摘要，合成一行（认领单行块）。 */
 export function collapsedRow(
 	ctx: RenderContext,
 	theme: Theme,
@@ -827,10 +865,7 @@ export function collapsedRow(
 	summary: string,
 	tail: string,
 ): Component {
-	const dot = statusDot(ctx, theme);
-	const key = `${theme.name}\u0000${dot}\u0000${label}\u0000${summary}\u0000${tail}`;
-	claimRow(ctx, key);
-	return oneLine(ctx.lastComponent, key, (width) => oneLineHeader(width, dot, theme.bold(label), summary, tail));
+	return claimedRows(ctx, theme, [{ dot: statusDot(ctx, theme), label: theme.bold(label), summary, tail }]);
 }
 
 /**
@@ -854,7 +889,7 @@ function flattenError(text: string): string {
 // --- 参数摘要：调用头与折叠行都读同一份，避免两处形态漂移 ---
 
 /** `shortPath(args.path)`，read/write/edit 共用。 */
-function summaryPath(ctx: RenderContext, args: unknown): string {
+export function summaryPath(ctx: RenderContext, args: unknown): string {
 	return shortPath(ctx.cwd, String((args as { path?: string } | undefined)?.path ?? ""));
 }
 
@@ -910,15 +945,23 @@ function displayPathFor(ctx: RenderContext): (p: string) => string {
  * The ctrl+o-expanded body shared by read/grep/find/ls: a stat line plus the
  * result rows, budgeted in VISUAL rows at render width. These are already the
  * expanded view, so the ceiling is MAX_RENDER_LINES.
+ * `styleLine` 默认把正文压成暗色；正文自带着色（codemode 的嵌套调用行）时由调用方传恒等函数。
  */
-function expandedStatBody(ctx: RenderContext, theme: Theme, key: string, stat: string, lines: string[]): Component {
+export function expandedStatBody(
+	ctx: RenderContext,
+	theme: Theme,
+	key: string,
+	stat: string,
+	lines: string[],
+	styleLine: (line: string) => string = (line) => theme.fg("dim", line),
+): Component {
 	const joined = lines.join("\n");
 	return widthBudgetedBody(
 		ctx.lastComponent,
 		theme,
 		`${key}\u0000${joined.length}\u0000${joined.slice(0, 4096)}`,
 		(contentWidth) => {
-			const body = renderTruncatedContent(joined, contentWidth, MAX_RENDER_LINES, theme, (l) => theme.fg("dim", l));
+			const body = renderTruncatedContent(joined, contentWidth, MAX_RENDER_LINES, theme, styleLine);
 			return body === "" ? stat : `${stat}\n${body}`;
 		},
 	);
@@ -970,9 +1013,9 @@ function renderGroupCall(toolCallId: string, theme: Theme, ctx: RenderContext): 
 	// Expanded phase: the leader's renderCall draws the WHOLE group — glance lines
 	// plus each member's result preview. renderResult returns "" so the group is
 	// not drawn twice (pi runs renderCall and renderResult unconditionally).
-	// 只有用户展开才按终端高度铺行；批量执行中的 hold 相位仍守紧凑预览。
+	// 只在 ctrl+o 展开时到这里，行预算按终端可用高度铺满。
 	invalidateOnGeometryChange(ctx);
-	const rows = ctx.expanded ? expandedPreviewBudget(info.group.members.length) : PREVIEW_LINES;
+	const rows = expandedPreviewBudget(info.group.members.length);
 	return renderGroupPreview(info, theme, displayPathFor(ctx), (m) => groupMemberPreview(m, theme, rows));
 }
 

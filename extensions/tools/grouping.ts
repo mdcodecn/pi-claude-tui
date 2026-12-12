@@ -3,8 +3,8 @@
  *
  * Event-driven port of dsh-tui's collapse grouping: consecutive read-only tool
  * calls and bash commands within an agent run form a group. The group's first
- * tool renders the whole group (a summary row collapsed, glance lines with
- * branch connectors expanded); the other members render nothing.
+ * tool renders the whole group — one summary row while collapsed; glance lines
+ * with branch connectors only after ctrl+o. The other members render nothing.
  *
  * Also owns the pending status-dot blink and thinking-duration attribution.
  */
@@ -117,9 +117,6 @@ const GROUP_BREAK = "\u0000group-break";
  *  RUN (one user request, agent_start..agent_end) — grouping is run-scoped. */
 let turnToolOrder: string[] = [];
 let groups: GroupInfo[] = [];
-// 当前 assistant 消息声明、尚未出结果的工具调用 id。顺序执行模式下「第一条结束」
-// 不等于「批次结束」，最后一个分组要撑到集合清空才收成摘要行。
-let openBatch = new Set<string>();
 // Settled groups from PAST runs, kept so a global Ctrl+O re-render (pi re-renders
 // every historical tool component) still resolves each member's group. Without
 // them, groupOf() returns undefined for old runs → hidden members draw their own
@@ -180,7 +177,6 @@ function markBlinkActivity(): void {
 function reset(): void {
 	tools = new Map();
 	turnToolOrder = [];
-	openBatch = new Set();
 	clearAllHintTimers();
 	groups = [];
 	archivedGroups = [];
@@ -235,7 +231,6 @@ function settleLeakedGroups(): void {
 		clearHintTimer(g.hintState);
 	}
 	standaloneBlinkers.clear();
-	openBatch.clear();
 	if (changed) invalidateGroups();
 }
 
@@ -663,7 +658,6 @@ export function registerGrouping(pi: ExtensionAPI): void {
 			archiveCurrentGroups();
 			tools = new Map();
 			turnToolOrder = [];
-			openBatch.clear();
 			clearAllHintTimers();
 			groups = [];
 			toolInvalidators.clear();
@@ -754,16 +748,6 @@ export function registerGrouping(pi: ExtensionAPI): void {
 
 	pi.on("message_end", async (event) => {
 		if (event.message?.role !== "assistant") return;
-		// 记下这批声明的全部调用 id：后续 tool_execution_end 逐个销账，销完才是批尾。
-		const declared = (event.message as { content?: unknown }).content;
-		openBatch = new Set(
-			Array.isArray(declared)
-				? declared.flatMap((b) => {
-						const call = b as { type?: string; id?: string };
-						return call?.type === "toolCall" && typeof call.id === "string" ? [call.id] : [];
-					})
-				: [],
-		);
 		if (thinkingOpenSince !== undefined) {
 			pendingThinkingMs += Date.now() - thinkingOpenSince;
 			thinkingOpenSince = undefined;
@@ -813,8 +797,6 @@ export function registerGrouping(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_execution_end", async (event) => {
-		// 无 record 的调用也要销账，否则 openBatch 永不清空、组永远撑着不收。
-		openBatch.delete(event.toolCallId);
 		const t = tools.get(event.toolCallId);
 		standaloneBlinkers.delete(event.toolCallId);
 		if (!t) return;
@@ -887,12 +869,8 @@ export function getGroupRenderInfo(toolCallId: string, expanded: boolean): Group
 	if (!isGroupingEnabled()) return undefined;
 	const g = groupOf(toolCallId);
 	if (!g || !isLeader(toolCallId)) return undefined;
-	// 批内还有执行没跑完就保持预览：已完成的成员展示输出，运行中的流式输出尾巴；
-	// 最后一条落定才整批收成摘要行。顺序执行时成员的 pending 会在两条调用之间短暂
-	// 清零，靠 openBatch（本条消息声明的全部调用）撑住；归档/恢复的组永不满足条件。
-	const hold =
-		g.running || (openBatch.size > 0 && agentDepth > 0 && groups[groups.length - 1] === g && !g.contentAfter);
-	return { group: g, leader: true, phase: expanded || hold ? "preview" : "collapsed" };
+	// 组默认只呈一行摘要（运行中也一样），成员明细与输出预览只在 ctrl+o 展开时铺开。
+	return { group: g, leader: true, phase: expanded ? "preview" : "collapsed" };
 }
 
 // CC figures.ts: BLACK_CIRCLE = darwin ? '⏺' : '●'.
@@ -1125,7 +1103,8 @@ function toolSummary(m: ToolRecord, displayPath: (p: string) => string): string 
 
 /**
  * The preview-phase group body: glance lines for each member + result previews.
- * Rendered by the leader only.
+ * Rendered by the leader only, and only after ctrl+o (collapsed groups are a
+ * single summary row, so no member ever paints before the user expands).
  */
 export function renderGroupPreview(
 	info: GroupRenderInfo,
@@ -1134,11 +1113,12 @@ export function renderGroupPreview(
 	renderResultLine: (m: ToolRecord) => string,
 ): string {
 	const g = info.group;
+	const total = g.members.length;
 	const lines: string[] = [];
-	for (let i = 0; i < g.members.length; i++) {
+	for (let i = 0; i < total; i++) {
 		const m = g.members[i]!;
-		const isLast = i === g.members.length - 1;
-		lines.push(glanceLine(m, i, g.members.length, theme, displayPath));
+		const isLast = i === total - 1;
+		lines.push(glanceLine(m, i, total, theme, displayPath));
 		const resultLine = renderResultLine(m);
 		if (resultLine) {
 			// The last member's glance line uses `└` (the closer), so its result

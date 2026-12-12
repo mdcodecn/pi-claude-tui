@@ -19,7 +19,9 @@ import { registerSpinner } from "./spinner.js";
 import { registerStatusLine } from "./status-line.js";
 import { registerThinking } from "./thinking.js";
 import { registerBuiltins } from "./tools/builtins.js";
+import { registerCodemodeRenderer } from "./tools/codemode.js";
 import { registerGrouping } from "./tools/grouping.js";
+import { registerLspRenderer } from "./tools/lsp.js";
 import { registerSubagentRenderer } from "./tools/subagent.js";
 import { registerTurnFooter } from "./turn-footer.js";
 
@@ -38,6 +40,8 @@ export default function (pi: ExtensionAPI) {
 	registerGrouping(pi);
 	registerBuiltins(pi);
 	registerSubagentRenderer(pi);
+	registerLspRenderer(pi);
+	registerCodemodeRenderer(pi);
 
 	// Thinking: markdown transformer, hidden label, spinner byline
 	registerThinking(pi);

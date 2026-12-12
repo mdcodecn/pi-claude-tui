@@ -465,6 +465,9 @@ export const TOOL_LABEL_UPDATE = "更新";
 export const TOOL_LABEL_EDIT = "编辑";
 export const TOOL_LABEL_MCP = "MCP";
 export const TOOL_LABEL_SUBAGENT = "子代理";
+export const TOOL_LABEL_DIAGNOSE = "诊断";
+/** codemode 跑的是模型写的脚本，头部按脚本说，比工具名更好认。 */
+export const TOOL_LABEL_CODEMODE = "脚本";
 
 /** subagent 的并行/链式模式没有单一 agent 名可报，括号里只放数量。 */
 export function subagentTasks(count: number): string {
@@ -480,6 +483,22 @@ export function subagentTurns(count: number): string {
 	return `${count} 轮`;
 }
 
+/** 多任务标题行的总量：各任务自己的账落在子任务行上，标题只报合计。 */
+export function subagentTotalTurns(count: number): string {
+	return `共 ${count} 轮`;
+}
+
+/** 链式子任务行的步骤前缀，与展开态的段头同一形态。 */
+export function subagentStepLabel(step: number): string {
+	return `步骤 ${step}`;
+}
+
+/** 子任务还没开跑（并行排队中、链式后续步骤）。 */
+export const SUBAGENT_PENDING = "等待中";
+
+/** 运行中子任务行的当前动作前缀。 */
+export const SUBAGENT_ACTION = "▸";
+
 /** 流式进行中的结果行。 */
 export const TOOL_PROGRESS_READ = "读取中…";
 export const TOOL_PROGRESS_BASH = "执行中…";
@@ -488,11 +507,13 @@ export const TOOL_PROGRESS_FIND = "查找中…";
 export const TOOL_PROGRESS_LIST = "列出中…";
 export const TOOL_PROGRESS_WRITE = "写入中…";
 export const TOOL_PROGRESS_EDIT = "编辑中…";
+export const TOOL_PROGRESS_CODEMODE = "脚本运行中…";
 
 /** 结果为空时的说明。 */
 export const TOOL_EMPTY_GREP = "无匹配";
 export const TOOL_EMPTY_FIND = "无匹配文件";
 export const TOOL_EMPTY_LS = "空目录";
+export const TOOL_EMPTY_DIAGNOSE = "无诊断";
 
 /** 失败兜底（宿主没带回文本报错时才用）。 */
 export const TOOL_ERR_GENERIC = "出错";
@@ -545,9 +566,42 @@ export function toolStatBash(boldCount: string, exitCode: number | null): string
 	return exitCode !== null ? `${toolExitCode(exitCode)}，${stat}` : stat;
 }
 
+/**
+ * lsp_diagnostics 折叠行的结果摘要：按严重级别列出非零计数，形态 `2 错误 · 1 警告`。
+ * 计数是从 pi-lsp 渲染出的文本里数出来的，它只详列前 20 条，剩下的合成一句
+ * 「… N more diagnostics」且级别未知，单列成「另有 N 条」。数量片段沿用其余
+ * toolStat* 的规矩：原数交给调用方着色，本表只管语序。
+ */
+export function toolStatDiagnose(
+	counts: { error: number; warning: number; info: number; hint: number; unlisted: number },
+	styleCount: (count: number) => string,
+): string {
+	const parts: string[] = [];
+	if (counts.error > 0) parts.push(`${styleCount(counts.error)} 错误`);
+	if (counts.warning > 0) parts.push(`${styleCount(counts.warning)} 警告`);
+	if (counts.info > 0) parts.push(`${styleCount(counts.info)} 信息`);
+	if (counts.hint > 0) parts.push(`${styleCount(counts.hint)} 提示`);
+	if (counts.unlisted > 0) parts.push(`另有 ${styleCount(counts.unlisted)} 条`);
+	return parts.join(" · ");
+}
+
 /** 流式期间挂在调用头尾的行数：`（3 行）`。 */
 export function toolLiveLineCount(count: number): string {
 	return `（${count} 行）`;
+}
+
+/**
+ * codemode 折叠行的结果摘要：脚本里跑了几次嵌套工具调用、输出多少行。
+ * 数量片段由调用方着色后传入，本表只管语序；两项都为 0 时是空串。
+ */
+export function toolStatCodemode(
+	counts: { calls: number; lines: number },
+	styleCount: (count: number) => string,
+): string {
+	const parts: string[] = [];
+	if (counts.calls > 0) parts.push(`${styleCount(counts.calls)} 次调用`);
+	if (counts.lines > 0) parts.push(`${styleCount(counts.lines)} 行输出`);
+	return parts.join(" · ");
 }
 
 export function toolStatWrote(boldCount: string, boldPath: string): string {

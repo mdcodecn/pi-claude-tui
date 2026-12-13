@@ -28,6 +28,7 @@ import {
 	claimRow,
 	collapsedRow,
 	expandedStatBody,
+	RESULT_INDENT,
 	type RenderContext,
 	resultOwnsRow,
 	resultText,
@@ -131,7 +132,14 @@ function renderDiagnosticsMessage(
 ): Component {
 	const details = (message.details ?? {}) as { path?: unknown; summary?: unknown };
 	const text = typeof details.summary === "string" ? details.summary : "";
-	if (options.expanded) return new Text(theme.fg("toolOutput", text || TOOL_EMPTY_DIAGNOSE), 0, 0);
+	if (options.expanded) {
+		const body = text.replace(/\n+$/u, "") || TOOL_EMPTY_DIAGNOSE;
+		const lines = body
+			.split("\n")
+			.map((line) => `${RESULT_INDENT}${line}`)
+			.join("\n");
+		return new Text(theme.fg("toolOutput", lines), 0, 0);
+	}
 	const path = typeof details.path === "string" ? shortPath(process.cwd(), details.path) : "";
 	const header = toolHeader(TOOL_LABEL_DIAGNOSE, path, theme, theme.fg("error", BLACK_CIRCLE));
 	// 空文本（宿主没带 summary）没有计数可报，只留头部，不谎称「出错」。

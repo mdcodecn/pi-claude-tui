@@ -468,6 +468,8 @@ export const TOOL_LABEL_SUBAGENT = "子代理";
 export const TOOL_LABEL_DIAGNOSE = "诊断";
 /** codemode 跑的是模型写的脚本，头部按脚本说，比工具名更好认。 */
 export const TOOL_LABEL_CODEMODE = "脚本";
+/** ask_user_question 的头部：折叠行只说「提问」，问题本身在括号里。 */
+export const TOOL_LABEL_QUESTION = "提问";
 
 /** subagent 的并行/链式模式没有单一 agent 名可报，括号里只放数量。 */
 export function subagentTasks(count: number): string {

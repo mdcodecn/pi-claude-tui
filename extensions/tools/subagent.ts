@@ -36,6 +36,7 @@ import {
 	type CollapsedRow,
 	claimedRows,
 	collapsedRow,
+	indentResultBody,
 	type RenderContext,
 	resultOwnsRow,
 	shortPath,
@@ -43,6 +44,7 @@ import {
 	summarizeText,
 	toolBody,
 	toolHeader,
+	withResultLead,
 } from "./builtins.js";
 import { type CollapsedGroup, classifyToolCall, collapsedSummary, formatDuration } from "./collapse.js";
 import { MAX_RENDER_LINES } from "./diff.js";
@@ -419,7 +421,10 @@ export function registerSubagentRenderer(pi: ExtensionAPI): void {
 				// 展开态由本文件接管本体：与内置工具口径一致，不再吃宿主示例渲染器的
 				// 定长字符截断。
 				if (options.expanded) {
-					if (results) return makeText(c.lastComponent, expandedBody(results, c, theme));
+					// 展开体统一走 `⎿` 首行 + 侧边线续行，与其它工具的展开块同一形态。
+					if (results) {
+						return makeText(c.lastComponent, withResultLead(theme, indentResultBody(expandedBody(results, c, theme))));
+					}
 					// 无 details（中断/报错那轮）：折叠行压成 200 码元，展开给全文。
 					const text = contentText(result);
 					return makeText(c.lastComponent, c.isError ? theme.fg("error", text || TOOL_ERR_GENERIC) : text);

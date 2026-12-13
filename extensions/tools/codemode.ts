@@ -28,6 +28,7 @@ import {
 import {
 	collapsedRow,
 	expandedStatBody,
+	RESULT_INDENT,
 	type RenderContext,
 	resultOwnsRow,
 	shortPath,
@@ -229,12 +230,12 @@ function expandedLines(calls: NestedCall[], output: string, failed: boolean, the
 	return [...lines, ...body];
 }
 
-/** 展开态调用槽：头部一行；ctrl+o 后再接脚本全文（缩进两格，暗色）。 */
+/** 展开态调用槽：头部一行；ctrl+o 后再接脚本全文（侧边线 + 暗色）。 */
 function callBody(code: string, theme: Theme, expanded: boolean, header: string): string {
 	if (!expanded) return header;
 	const script = code.replace(/\r/g, "").trim();
 	if (script === "") return header;
-	const lines = script.split("\n").map((line) => `  ${theme.fg("dim", line)}`);
+	const lines = script.split("\n").map((line) => `${RESULT_INDENT}${theme.fg("dim", line)}`);
 	return [header, ...lines].join("\n");
 }
 

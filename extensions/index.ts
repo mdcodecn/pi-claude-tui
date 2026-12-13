@@ -22,6 +22,7 @@ import { registerBuiltins } from "./tools/builtins.js";
 import { registerCodemodeRenderer } from "./tools/codemode.js";
 import { registerGrouping } from "./tools/grouping.js";
 import { registerLspRenderer } from "./tools/lsp.js";
+import { registerQuestionRenderer } from "./tools/question.js";
 import { registerSubagentRenderer } from "./tools/subagent.js";
 import { registerTurnFooter } from "./turn-footer.js";
 
@@ -41,6 +42,7 @@ export default function (pi: ExtensionAPI) {
 	registerBuiltins(pi);
 	registerSubagentRenderer(pi);
 	registerLspRenderer(pi);
+	registerQuestionRenderer(pi);
 	registerCodemodeRenderer(pi);
 
 	// Thinking: markdown transformer, hidden label, spinner byline

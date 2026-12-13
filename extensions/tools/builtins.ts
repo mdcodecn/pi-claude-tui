@@ -120,9 +120,11 @@ const BLACK_CIRCLE = process.platform === "darwin" ? "⏺" : "●";
 
 // CC MessageResponse: paddingLeft=2 + "⎿  ". The glyph sits at column 2 — the
 // column the tool name starts in on the call row — so a result reads as a child
-// of its call. Continuation lines indent to column 5.
+// of its call. Continuation lines carry a `│` in that column instead of a blank
+// gutter, matching the grouped-preview rail.
 const RESULT_LEAD = `  ⎿  `;
-const RESULT_INDENT = " ".repeat(RESULT_LEAD.length);
+/** 结果体续行前缀：与 lead 同宽（5 列），竖线落在第 2 列。 */
+export const RESULT_INDENT = `  │  `;
 
 // CC BashTool/UI: command header budget. 行数预算取 1（见 truncateCommand）。
 const MAX_COMMAND_DISPLAY_CHARS = 160;
@@ -560,8 +562,8 @@ export function withResultLead(theme: Theme, text: string): string {
 	return `${lead}${text}`;
 }
 
-/** Indent continuation lines to align after the `⎿  ` lead. */
-function indentResultBody(text: string): string {
+/** Indent continuation lines to align after the `⎿  ` lead, with the rail. */
+export function indentResultBody(text: string): string {
 	return text
 		.split("\n")
 		.map((line, i) => (i === 0 ? line : `${RESULT_INDENT}${line}`))
@@ -579,16 +581,16 @@ function indentResultBody(text: string): string {
 const RESULT_CONTENT_COL = RESULT_INDENT.length; // 5
 
 /**
- * Wrap `text` (already prefixed: line 0 with the ⎿ lead, later lines with 5
- * spaces) to `width`, re-indenting word-wrap continuations to column `indent`.
+ * Wrap `text` (already prefixed: line 0 with the ⎿ lead, later lines with the
+ * rail) to `width`, re-indenting word-wrap continuations to column `indent`.
  * The first `indent` visible columns of each logical line are treated as a
- * fixed gutter; only the content past them wraps, and continuation rows get a
- * plain `indent`-space gutter so they align under the content, not at column 0.
+ * fixed gutter; only the content past them wraps, and continuation rows get the
+ * rail gutter so they align under the content, not at column 0.
  */
 function wrapResultBody(text: string, width: number, indent: number): string[] {
 	const out: string[] = [];
 	const maxWidth = Math.max(1, Math.floor(width));
-	const pad = " ".repeat(indent);
+	const pad = RESULT_INDENT;
 	const contentWidth = Math.max(1, maxWidth - indent);
 	for (const logical of text.split("\n")) {
 		if (visibleWidth(logical) <= maxWidth) {

@@ -115,7 +115,7 @@ Runtime dependencies (`diff`, `@shikijs/cli`) are installed by pi for npm packag
 
 Everything is built on pi's public extension API. No host files are modified.
 
-`host-patches.ts` wraps two public pi exports at runtime — `AssistantMessageComponent.render` and `InteractiveMode.showStatus` — to remove stray blank rows and the `Tool output: expanded|collapsed` notice. The wrappers are Symbol-guarded, idempotent, and no-op if a future pi changes those method shapes.
+`host-patches.ts` wraps public pi exports at runtime — `AssistantMessageComponent.render`, `CustomMessageComponent.render`, `UserMessageComponent.render` and `InteractiveMode.showStatus` — to remove stray blank rows, keep a user message to a single line (the `userMessageBg` band stays full width, clipped text ends in `…`), and drop the `Tool output: expanded|collapsed` notice. The wrappers are Symbol-guarded, idempotent, and no-op if a future pi changes those method shapes.
 
 The package only renders UI: it reads local settings and session state and makes no network requests. Like any pi package, its extensions run with your permissions; review the source before installing packages from others.
 

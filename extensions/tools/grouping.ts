@@ -684,7 +684,17 @@ export function registerGrouping(pi: ExtensionAPI): void {
 	});
 
 	pi.on("message_start", async (event) => {
-		if (event.message.role === "user") markBlinkActivity();
+		if (event.message.role !== "user") return;
+		markBlinkActivity();
+		// 用户插话是正文级的打断：run 内(agentDepth > 0)收到用户消息后，后续工具
+		// 调用必须重开一个组，不能并入插话前的那一组。run 外的用户消息由
+		// agent_start 重置 turnToolOrder，无需插哨兵。
+		if (agentDepth === 0) return;
+		if (turnToolOrder.length > 0 && turnToolOrder[turnToolOrder.length - 1] !== GROUP_BREAK) {
+			turnToolOrder.push(GROUP_BREAK);
+			rebuildGroups();
+			invalidateGroups();
+		}
 	});
 
 	// Track thinking spans for the collapsed summary's "Thought for Xs".

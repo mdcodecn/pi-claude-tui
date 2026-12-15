@@ -844,6 +844,60 @@ export function claimedRows(ctx: RenderContext, theme: Theme, rows: readonly Col
 	return collapsedRows(ctx, theme, rows);
 }
 
+// ---------------------------------------------------------------------------
+// 编辑行尾的诊断附加槽
+// ---------------------------------------------------------------------------
+
+/** 诊断摘要写进编辑行 renderer state 的键；ctx.state 按 toolCallId 隔离，天然不串行。 */
+const DIAG_TAIL_KEY = "_editDiagTail";
+
+/** 诊断槽上限：只服务紧跟编辑之后的一条通知，几十条足够，多出的按 FIFO 丢掉。 */
+const MAX_EDIT_DIAG_SLOTS = 64;
+
+/**
+ * 编辑行槽：write/edit 的 renderCall 一跑就登记，键是 toolCallId。pi-lsp 在
+ * tool_execution_end 之后发的诊断通知带着同一个 toolCallId，据此并进那一行的行尾。
+ */
+type EditDiagSlot = {
+	state: Record<string, unknown>;
+	invalidate: () => void;
+};
+
+const editDiagSlots = new Map<string, EditDiagSlot>();
+
+/** write/edit 的调用槽登记一次，结果槽稍后重画时读同一个 state。 */
+function registerEditDiagSlot(ctx: RenderContext): void {
+	editDiagSlots.delete(ctx.toolCallId);
+	editDiagSlots.set(ctx.toolCallId, { state: ctx.state, invalidate: ctx.invalidate });
+	while (editDiagSlots.size > MAX_EDIT_DIAG_SLOTS) {
+		const oldest = editDiagSlots.keys().next().value;
+		if (oldest === undefined) break;
+		editDiagSlots.delete(oldest);
+	}
+}
+
+/**
+ * 把诊断摘要并进那次编辑的行尾。命中返回 true，调用方据此让自己不占行；
+ * 没有对应编辑行（历史重放、别的会话）返回 false，调用方退回自画一行。
+ */
+export function attachEditDiagnostics(toolCallId: string, stat: string): boolean {
+	const slot = editDiagSlots.get(toolCallId);
+	if (!slot) return false;
+	if (slot.state[DIAG_TAIL_KEY] !== stat) {
+		slot.state[DIAG_TAIL_KEY] = stat;
+		// 与 claimRow 同则：渲染期同步 invalidate 会重入。
+		queueMicrotask(() => slot.invalidate());
+	}
+	return true;
+}
+
+/** 折叠态编辑行的尾巴：增删统计后接诊断摘要，两段都用 ` · ` 连。 */
+function editTailWithDiagnostics(ctx: RenderContext, stat: string): string {
+	const diag = ctx.state[DIAG_TAIL_KEY];
+	if (typeof diag !== "string" || diag === "") return stat;
+	return stat ? `${stat} · ${diag}` : diag;
+}
+
 const GEOM_KEY = "_groupGeom";
 
 /**
@@ -1490,6 +1544,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const c = ctx as unknown as RenderContext;
 			const grouped = renderGroupCall(c.toolCallId, theme, c);
 			if (grouped !== undefined) return groupComponent(c, theme, grouped);
+			registerEditDiagSlot(c);
 			// 折叠态这一行归结果槽（它带得上增删统计），调用头让位成 0 行。
 			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
 			// CC's transcript header verb is Create for a new file and Update for an
@@ -1552,12 +1607,13 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			if (!expanded) {
 				const label = existedEntry === undefined ? TOOL_LABEL_WRITE : existed ? TOOL_LABEL_UPDATE : TOOL_LABEL_CREATE;
 				if (existedEntry === undefined || writeOversize.has(c.toolCallId)) {
-					return collapsedRow(c, theme, label, summary, toolStatLines(theme.bold(String(countLines(content)))));
+					const stat = toolStatLines(theme.bold(String(countLines(content))));
+					return collapsedRow(c, theme, label, summary, editTailWithDiagnostics(c, stat));
 				}
 				setDiffPalette(getPalette(theme));
 				const rowDiff = parseDiff(old, content);
 				const rowStat = renderDiffStatLine(rowDiff.added, rowDiff.removed) || TOOL_STAT_WRITTEN;
-				return collapsedRow(c, theme, label, summary, rowStat);
+				return collapsedRow(c, theme, label, summary, editTailWithDiagnostics(c, rowStat));
 			}
 
 			if (existedEntry === undefined) {
@@ -1645,6 +1701,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
+			registerEditDiagSlot(c);
 			// 折叠态这一行归结果槽，调用头让位成 0 行。
 			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
 			const fp = String(args?.path ?? "");
@@ -1685,7 +1742,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 			const stat = renderDiffStatLine(diff.added, diff.removed);
 			// 折叠态只占一行：`⏺ 更新(path)  新增 N 行，删除 M 行`，diff 正文留给 ctrl+o。
 			if (!expanded) {
-				const rowStat = stat || TOOL_STAT_APPLIED;
+				const rowStat = editTailWithDiagnostics(c, stat || TOOL_STAT_APPLIED);
 				return collapsedRow(c, theme, TOOL_LABEL_UPDATE, shortPath(c.cwd, fp), rowStat);
 			}
 			const key = `edit:${c.toolCallId}:${fp}:${patchDiff ? `p${details!.patch!.length}` : `e${edits.length}:${oldCombined.length}:${newCombined.length}`}:${expanded ? 1 : 0}`;

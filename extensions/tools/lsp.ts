@@ -25,6 +25,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { TOOL_EMPTY_DIAGNOSE, TOOL_ERR_GENERIC, TOOL_LABEL_DIAGNOSE, toolStatDiagnose } from "../messages.js";
 import {
+	attachEditDiagnostics,
 	claimRow,
 	collapsedRow,
 	expandedStatBody,
@@ -130,7 +131,7 @@ function renderDiagnosticsMessage(
 	options: { expanded: boolean },
 	theme: Theme,
 ): Component {
-	const details = (message.details ?? {}) as { path?: unknown; summary?: unknown };
+	const details = (message.details ?? {}) as { path?: unknown; summary?: unknown; toolCallId?: unknown };
 	const text = typeof details.summary === "string" ? details.summary : "";
 	if (options.expanded) {
 		const body = text.replace(/\n+$/u, "") || TOOL_EMPTY_DIAGNOSE;
@@ -141,9 +142,15 @@ function renderDiagnosticsMessage(
 		return new Text(theme.fg("toolOutput", lines), 0, 0);
 	}
 	const path = typeof details.path === "string" ? shortPath(process.cwd(), details.path) : "";
-	const header = toolHeader(TOOL_LABEL_DIAGNOSE, path, theme, theme.fg("error", BLACK_CIRCLE));
 	// 空文本（宿主没带 summary）没有计数可报，只留头部，不谎称「出错」。
 	const stat = text.trim() === "" ? "" : diagnoseStat(text, theme);
+	// 折叠态并进触发它的那次编辑的尾（与编辑同一行），本条不再占行；没有对应
+	// 编辑行（历史重放、别的会话）才退回自画一行。展开态上面已提前返回。
+	const toolCallId = typeof details.toolCallId === "string" ? details.toolCallId : "";
+	if (stat !== "" && toolCallId !== "" && attachEditDiagnostics(toolCallId, stat)) {
+		return new Text("", 0, 0);
+	}
+	const header = toolHeader(TOOL_LABEL_DIAGNOSE, path, theme, theme.fg("error", BLACK_CIRCLE));
 	return new MessageRow(stat === "" ? header : `${header}  ${stat}`);
 }
 

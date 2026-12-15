@@ -4,8 +4,7 @@
  * 该工具由 ask-user-question 扩展注册，同名 registerTool 抢不到它（宿主收集工具时
  * 先注册者赢），所以走 registerToolRenderer 只换渲染、不碰 execute，做法与 lsp.ts、
  * subagent.ts 一致。折叠态整条调用占一行 `⏺ 提问(用哪个方案？)  选择：方案 A`，
- * ctrl+o 展开才显示答案原文与选项列表（选中的打勾）。行的拼法复用 builtins.ts 的
- * 折叠件。
+ * ctrl+o 展开只显示答案原文，不再列选项。行的拼法复用 builtins.ts 的折叠件。
  *
  * 等待用户选择期间没有结果，折叠态只有调用头一行（状态点闪烁），结果到达后由结果槽
  * 认领这一行。答案从 details 读：`answer` + `wasCustom` / `wasChat`；拒绝或工具报错
@@ -30,12 +29,6 @@ import { makeText } from "./grouping.js";
 /** 宿主给 ask_user_question 的入参。 */
 interface QuestionParams {
 	question?: string;
-	options?: QuestionOption[];
-}
-
-interface QuestionOption {
-	label?: string;
-	description?: string;
 }
 
 /** 工具结果 details：答案与它的来源（选项 / 自定义输入 / 转去讨论）。 */
@@ -77,24 +70,6 @@ function answerTail(details: QuestionDetails, content: string, theme: Theme): st
 	return theme.fg("dim", summarizeText(content, ANSWER_COLUMNS) || "未回答");
 }
 
-/** 展开态的一行选项：选中的打绿勾，描述用暗色接在后面。 */
-function optionLine(option: QuestionOption, index: number, answer: string | null, theme: Theme): string {
-	const label = typeof option.label === "string" ? option.label : "";
-	const mark = answer !== null && label === answer ? theme.fg("success", "✓") : " ";
-	const description =
-		typeof option.description === "string" && option.description !== ""
-			? ` ${theme.fg("dim", `· ${option.description}`)}`
-			: "";
-	return `${mark} ${index + 1}. ${label}${description}`;
-}
-
-/** 展开态的选项行：参数里没有选项时为空（拒绝、非交互报错等）。 */
-function optionLines(args: unknown, answer: string | null, theme: Theme): string[] {
-	const options = readParams(args).options;
-	if (!Array.isArray(options)) return [];
-	return options.map((option, index) => optionLine(option, index, answer, theme));
-}
-
 export function registerQuestionRenderer(pi: ExtensionAPI): void {
 	pi.registerToolRenderer((toolName, next) => {
 		// 解析链里返回值就是最终渲染器，不调 next() 不会往下走：非本工具必须交回。
@@ -119,7 +94,6 @@ export function registerQuestionRenderer(pi: ExtensionAPI): void {
 				const c = ctx as unknown as RenderContext;
 				const content = resultText(result);
 				const details = readDetails(result.details);
-				const answer = typeof details.answer === "string" ? details.answer : null;
 				const summary = questionSummary(c.args);
 
 				// 等待用户选择（或对话框打开中）：没有结果可画，状态点已经在闪。
@@ -135,14 +109,8 @@ export function registerQuestionRenderer(pi: ExtensionAPI): void {
 				const tail = answerTail(details, content, theme);
 				if (!expanded) return collapsedRow(c, theme, TOOL_LABEL_QUESTION, summary, tail);
 				const stat = theme.fg("toolOutput", content);
-				return expandedStatBody(
-					c,
-					theme,
-					`question\u0000${stat}`,
-					stat,
-					optionLines(c.args, answer, theme),
-					(line) => line,
-				);
+				// 展开态只留答案原文：选项列表不再渲染，行数组留给 stat 统一走预算。
+				return expandedStatBody(c, theme, `question\u0000${stat}`, stat, []);
 			},
 		};
 	});

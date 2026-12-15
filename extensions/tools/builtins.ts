@@ -10,7 +10,7 @@
  * 每个子任务一行）就走 claimedRows，拼法与截断规则只有一份。
  *
  * ctrl+o 展开回到 CC 形态：`⏺` 调用头 + `⎿` 结果体（bash 输出预览、write/edit
- * diff 卡、完整报错原文）。分组只读调用由 grouping.ts 折成一行摘要。
+ * diff 卡、完整报错原文）。分组调用由 grouping.ts 折成一行摘要。
  *
  * CC sources for the expanded shapes:
  * - Call row: [dot][bold name][(detail)] (AssistantToolUseMessage)
@@ -898,6 +898,38 @@ function editTailWithDiagnostics(ctx: RenderContext, stat: string): string {
 	return stat ? `${stat} · ${diag}` : diag;
 }
 
+// ---------------------------------------------------------------------------
+// write 的旧文件快照
+// ---------------------------------------------------------------------------
+
+/**
+ * Snapshot the old file content before execution so renderResult can diff even
+ * if renderCall never ran (resume, compaction).
+ *
+ * Lifetime: filled in execute and read across re-renders. Expand toggles re-run
+ * renderCall/renderResult AFTER tool_execution_end, so this must NOT be cleared
+ * there — otherwise an existing file flips to "Create" + whole-file-added on
+ * the next render. Cleared per session and bounded to MAX_WRITE_SNAPSHOTS
+ * (FIFO); toolCallIds are unique per session, so no cross-session staleness.
+ * 提到模块层是因为展开组预览也要用它给 write 成员拼 diff。
+ */
+const writeOldContent = new Map<string, string>();
+const writeExistedBefore = new Map<string, boolean>();
+// toolCallIds whose old file exceeded MAX_DIFF_FILE_BYTES: skip the diff and
+// render "Wrote N lines" instead of reading the whole file into memory.
+const writeOversize = new Set<string>();
+
+/** Insert into a snapshot map, evicting the oldest key past the cap. */
+function boundSnapshots(): void {
+	while (writeOldContent.size > MAX_WRITE_SNAPSHOTS) {
+		const oldest = writeOldContent.keys().next().value;
+		if (oldest === undefined) break;
+		writeOldContent.delete(oldest);
+		writeExistedBefore.delete(oldest);
+		writeOversize.delete(oldest);
+	}
+}
+
 const GEOM_KEY = "_groupGeom";
 
 /**
@@ -1023,13 +1055,67 @@ export function expandedStatBody(
 	);
 }
 
+/** 成员在展开组里的预览：状态点、工具名、参数、结果都从 ToolRecord 取。 */
+type GroupPreviewMember = {
+	toolCallId: string;
+	toolName: string;
+	args: unknown;
+	status: string;
+	result: unknown;
+	partialText?: string;
+};
+
+/**
+ * edit/write 成员在展开组里的预览：统计行 + 统一格式的 diff，总行数封顶 rows。
+ * 二者独立路径的 diff 卡是 Component，组预览拼的是纯串，所以这里直接调底层 renderUnified。
+ */
+function diffMemberPreview(diff: ParsedDiff, path: string, theme: Theme, rows: number, emptyStat: string): string {
+	const stat = renderDiffStatLine(diff.added, diff.removed) || emptyStat;
+	if (rows <= 1 || diff.lines.length === 0) return theme.fg("dim", stat);
+	const palette = getPalette(theme);
+	setDiffPalette(palette);
+	const width = Math.max(20, groupPreviewWidth() - 4);
+	const body = renderUnified(palette, diff, width, {
+		maxLines: rows - 1,
+		language: diffLanguage(path),
+		highlight: shikiHighlighter(),
+	});
+	return [theme.fg("dim", stat), ...body].join("\n");
+}
+
+/** edit 成员：details.patch 优先，旧记录退回 edits[] 拼 diff（与独立路径同口径）。 */
+function editMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): string {
+	const args = (m.args ?? {}) as { path?: unknown; edits?: unknown };
+	const fp = typeof args.path === "string" ? args.path : "";
+	const details = (m.result as { details?: { patch?: unknown } } | undefined)?.details;
+	const patchDiff = typeof details?.patch === "string" ? parsePatchToDiff(details.patch) : null;
+	const edits = Array.isArray(args.edits)
+		? args.edits.filter((e): e is { oldText?: unknown; newText?: unknown } => typeof e === "object" && e !== null)
+		: [];
+	const oldCombined = edits.map((e) => (typeof e.oldText === "string" ? e.oldText : "")).join("\n");
+	const newCombined = edits.map((e) => (typeof e.newText === "string" ? e.newText : "")).join("\n");
+	return diffMemberPreview(patchDiff ?? parseDiff(oldCombined, newCombined), fp, theme, rows, TOOL_STAT_APPLIED);
+}
+
+/** write 成员：覆盖已有文件给 diff，新建 / 超大文件 / 快照丢失时退回报行数。 */
+function writeMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): string {
+	// 归档/历史重建时结果已清、capArgs 又把 content 截到 512 字，再算行数或 diff 只会报错数。
+	if (m.result === undefined) return "";
+	const args = (m.args ?? {}) as { path?: unknown; content?: unknown };
+	const fp = typeof args.path === "string" ? args.path : "";
+	const content = typeof args.content === "string" ? args.content : "";
+	const existed = writeExistedBefore.get(m.toolCallId) === true;
+	const old = existed ? (writeOldContent.get(m.toolCallId) ?? "") : "";
+	if (!existed || writeOversize.has(m.toolCallId) || old === content) {
+		// 新建文件/无旧内容可对比：行数与独立路径的折叠尾巴同一个说法。
+		return theme.fg("dim", toolStatLines(theme.bold(String(countLines(content)))));
+	}
+	return diffMemberPreview(parseDiff(old, content), fp, theme, rows, TOOL_STAT_WRITTEN);
+}
+
 /** The per-member result line for an expanded group's glance preview.
  *  展开态的行数预算随终端高度与成员数变化，所以预算由调用方算好传入。 */
-function groupMemberPreview(
-	m: { status: string; result: unknown; partialText?: string },
-	theme: Theme,
-	rows: number,
-): string {
+function groupMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): string {
 	if (m.status === "pending") {
 		// 批内运行中的成员：尾窗对齐独立 bash 的实时预览（CC 固定 5 行尾巴），
 		// 还没有输出可显时只留省略号，不把预览块撑成空行。
@@ -1037,6 +1123,12 @@ function groupMemberPreview(
 		const collected = collectNonEmptyLines(m.partialText, STREAM_PREVIEW_ROWS);
 		if (collected.total === 0) return theme.fg("dim", "…");
 		return collected.lines.map((l) => theme.fg("dim", l)).join("\n");
+	}
+	// edit/write 成功的结果正文是英文回执加诊断，展开组里换成增删统计与 diff 行；
+	// 出错照旧走下面的原文回显（失败原因不能丢）。
+	if (m.status === "success") {
+		if (m.toolName === "edit") return editMemberPreview(m, theme, rows);
+		if (m.toolName === "write") return writeMemberPreview(m, theme, rows);
 	}
 	const out = resultText(m.result);
 	if (!out) return "";
@@ -1474,31 +1566,7 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 
 	// --- edit / write: diff rendering ---------------------------------------
 
-	/**
-	 * Snapshot the old file content before execution so renderResult can diff even
-	 * if renderCall never ran (resume, compaction).
-	 *
-	 * Lifetime: filled in execute and read across re-renders. Expand toggles re-run
-	 * renderCall/renderResult AFTER tool_execution_end, so this must NOT be cleared
-	 * there — otherwise an existing file flips to "Create" + whole-file-added on
-	 * the next render. Cleared per session and bounded to MAX_WRITE_SNAPSHOTS
-	 * (FIFO); toolCallIds are unique per session, so no cross-session staleness.
-	 */
-	const writeOldContent = new Map<string, string>();
-	const writeExistedBefore = new Map<string, boolean>();
-	// toolCallIds whose old file exceeded MAX_DIFF_FILE_BYTES: skip the diff and
-	// render "Wrote N lines" instead of reading the whole file into memory.
-	const writeOversize = new Set<string>();
-	/** Insert into a snapshot map, evicting the oldest key past the cap. */
-	const boundSnapshots = (): void => {
-		while (writeOldContent.size > MAX_WRITE_SNAPSHOTS) {
-			const oldest = writeOldContent.keys().next().value;
-			if (oldest === undefined) break;
-			writeOldContent.delete(oldest);
-			writeExistedBefore.delete(oldest);
-			writeOversize.delete(oldest);
-		}
-	};
+	// 旧文件快照在模块层（见 boundSnapshots），展开组预览也读它；每个会话开始清空。
 	pi.on("session_start", async () => {
 		writeOldContent.clear();
 		writeExistedBefore.clear();
@@ -1576,6 +1644,8 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
+			const grouped = renderGroupResult(c.toolCallId, c);
+			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			if (isPartial) {
 				return expanded
 					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_WRITE)))
@@ -1701,6 +1771,8 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderCall(args, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
+			const grouped = renderGroupCall(c.toolCallId, theme, c);
+			if (grouped !== undefined) return groupComponent(c, theme, grouped);
 			registerEditDiagSlot(c);
 			// 折叠态这一行归结果槽，调用头让位成 0 行。
 			if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
@@ -1712,6 +1784,8 @@ export function registerBuiltins(pi: ExtensionAPI): void {
 		},
 		renderResult(result, { expanded, isPartial }, theme, ctx) {
 			const c = ctx as unknown as RenderContext;
+			const grouped = renderGroupResult(c.toolCallId, c);
+			if (grouped !== undefined) return cachedText(c.lastComponent, grouped);
 			if (isPartial) {
 				return expanded
 					? cachedText(c.lastComponent, withResultLead(theme, theme.fg("dim", TOOL_PROGRESS_EDIT)))

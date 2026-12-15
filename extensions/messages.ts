@@ -501,6 +501,35 @@ export const SUBAGENT_PENDING = "等待中";
 /** 运行中子任务行的当前动作前缀。 */
 export const SUBAGENT_ACTION = "▸";
 
+/** pi-subagents 0.90 的新形态：工作流、后台运行与新的终态。 */
+export const SUBAGENT_WORKFLOW = "工作流";
+export const SUBAGENT_ASYNC = "后台运行";
+export const SUBAGENT_PAUSED = "已暂停";
+export const SUBAGENT_STOPPED = "已停止";
+export const SUBAGENT_DETACHED = "已转后台";
+/** 子任务正常结束但没有任何文本输出。 */
+export const SUBAGENT_NO_OUTPUT = "无文本输出";
+
+/** 子任务非零退出码（没有别的错误文本时报这个）。 */
+export function subagentExitCode(code: number): string {
+	return `退出码 ${code}`;
+}
+
+/** bg_wait 的折叠行：等的是什么、等到了什么。 */
+export const TOOL_LABEL_WAIT = "等待";
+export const BG_WAIT_TIMEOUT = "超时";
+export const BG_WAIT_YIELD_SUPERVISOR = "让出 · 等主管回复";
+export const BG_WAIT_YIELD_INPUT = "让出 · 等用户输入";
+export const BG_WAIT_IDLE = "无后台任务";
+
+export function bgWaitRemaining(count: number): string {
+	return `仍在跑 ${count} 个`;
+}
+
+export function bgWaitCompleted(count: number): string {
+	return `完成 ${count} 个`;
+}
+
 /** 流式进行中的结果行。 */
 export const TOOL_PROGRESS_READ = "读取中…";
 export const TOOL_PROGRESS_BASH = "执行中…";
@@ -640,7 +669,7 @@ export function moreLines(count: number): string {
 /** 各片段之间的连接符。 */
 export const COLLAPSE_JOINER = "、";
 
-/** 搜索/读取/列出三类片段；中文无单复数，数量直接入句。 */
+/** 搜索/读取/列出三类片段；中文无单复数，数量直接入句。编辑/写入见下。 */
 export function collapseSearch(count: string, active: boolean): string {
 	return active ? `正在搜索 ${count} 个模式` : `搜索了 ${count} 个模式`;
 }
@@ -651,6 +680,15 @@ export function collapseRead(count: string, active: boolean): string {
 
 export function collapseList(count: string, active: boolean): string {
 	return active ? `正在列出 ${count} 个目录` : `列出了 ${count} 个目录`;
+}
+
+/** 编辑/写入按文件计数（同路径去重），谓语与单工具折叠行的动词对齐。 */
+export function collapseEdit(count: string, active: boolean): string {
+	return active ? `正在编辑 ${count} 个文件` : `编辑了 ${count} 个文件`;
+}
+
+export function collapseWrite(count: string, active: boolean): string {
+	return active ? `正在写入 ${count} 个文件` : `写入了 ${count} 个文件`;
 }
 
 /** 思考时长折进组行；时钟不是计数，所以不参与加粗。 */

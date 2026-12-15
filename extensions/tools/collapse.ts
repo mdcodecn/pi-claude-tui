@@ -8,6 +8,7 @@ import {
 	COLLAPSE_JOINER,
 	collapseBashRan,
 	collapseBashRunning,
+	collapseEdit,
 	collapseFailed,
 	collapseList,
 	collapseMcpQueried,
@@ -17,6 +18,7 @@ import {
 	collapseRead,
 	collapseSearch,
 	collapseThinking,
+	collapseWrite,
 	TOOL_LABEL_MCP,
 	UNIT_HOUR,
 	UNIT_MINUTE,
@@ -99,7 +101,7 @@ const MCP_WRITE_VERBS = new Set([
 	"execute",
 ]);
 
-export type CollapseKind = "search" | "read" | "list" | "mcp" | "bash";
+export type CollapseKind = "search" | "read" | "list" | "mcp" | "bash" | "edit" | "write";
 
 export interface CollapseClassification {
 	kind: CollapseKind;
@@ -313,7 +315,7 @@ function stripLeadingComments(command: string): string {
 
 /**
  * Classify one tool call for group membership: pi's builtin tools
- * (read/bash/grep/find/ls) plus `mcp__*`. Every bash call classifies — a
+ * (read/bash/grep/find/ls/edit/write) plus `mcp__*`. Every bash call classifies — a
  * non-read-only one joins the group as a counted command.
  */
 export function classifyToolCall(name: string, args: unknown): CollapseClassification | undefined {
@@ -345,6 +347,14 @@ export function classifyToolCall(name: string, args: unknown): CollapseClassific
 		}
 		case "ls": {
 			return { kind: "list" };
+		}
+		case "edit":
+		case "write": {
+			const path = argString(args, "path") ?? argString(args, "file_path");
+			return {
+				kind: name === "write" ? "write" : "edit",
+				...(path === undefined ? {} : { path, hint: { kind: "path", value: path } as const }),
+			};
 		}
 		case "bash": {
 			const command = argString(args, "command");
@@ -378,6 +388,9 @@ export interface CollapsedGroup {
 	searchCount: number;
 	readCount: number;
 	listCount: number;
+	/** 组内编辑 / 写入过的文件数（按路径去重，与读文件同一口径）。 */
+	editCount: number;
+	writeCount: number;
 	bashCount: number;
 	mcpCallCount: number;
 	mcpServers: readonly string[];
@@ -440,13 +453,17 @@ export function collapsedSummary(
 	// 时态跟随组的 ACTIVE 窗口（整轮生成落定前都是进行式，跨批次间的思考暂停），
 	// 不是单个工具是否刚结束——一个工具跑完不会立刻把整行翻成过去式。
 	const active = group.active;
-	const fragment = (kind: "search" | "read" | "list", count: number): void => {
+	const fragment = (kind: "search" | "read" | "list" | "edit" | "write", count: number): void => {
 		parts.push(
 			kind === "search"
 				? collapseSearch(n(count), active)
 				: kind === "read"
 					? collapseRead(n(count), active)
-					: collapseList(n(count), active),
+					: kind === "list"
+						? collapseList(n(count), active)
+						: kind === "edit"
+							? collapseEdit(n(count), active)
+							: collapseWrite(n(count), active),
 		);
 	};
 	// CC folds the thinking duration into the collapsed group line, same
@@ -458,6 +475,8 @@ export function collapsedSummary(
 	if (group.searchCount > 0) fragment("search", group.searchCount);
 	if (group.readCount > 0) fragment("read", group.readCount);
 	if (group.listCount > 0) fragment("list", group.listCount);
+	if (group.editCount > 0) fragment("edit", group.editCount);
+	if (group.writeCount > 0) fragment("write", group.writeCount);
 	if (group.mcpCallCount > 0) {
 		const server = group.mcpServers.length > 0 ? group.mcpServers.join(", ") : TOOL_LABEL_MCP;
 		// 单次查询不报次数，多次才带「N 次」，与英文表同形。

@@ -3,7 +3,7 @@
  *
  *   themes/   CC color themes (JSON, loaded by pi)
  *   chrome    banner, spinner, status line, turn footer, prompt pointer
- *   tools/    CC-style tool rendering (builtins, diff, grouping, subagent)
+ *   tools/    CC-style tool rendering (builtins, diff, grouping, subagent, question, bg_wait)
  *   thinking  CC-style thinking title, collapsed body, spinner byline
  *
  * Everything here uses pi's public extension API. host-patches.ts adds two
@@ -18,6 +18,7 @@ import { registerPromptPointer } from "./prompt-editor.js";
 import { registerSpinner } from "./spinner.js";
 import { registerStatusLine } from "./status-line.js";
 import { registerThinking } from "./thinking.js";
+import { registerBgWaitRenderer } from "./tools/bg-wait.js";
 import { registerBuiltins } from "./tools/builtins.js";
 import { registerCodemodeRenderer } from "./tools/codemode.js";
 import { registerGrouping } from "./tools/grouping.js";
@@ -41,6 +42,7 @@ export default function (pi: ExtensionAPI) {
 	registerGrouping(pi);
 	registerBuiltins(pi);
 	registerSubagentRenderer(pi);
+	registerBgWaitRenderer(pi);
 	registerLspRenderer(pi);
 	registerQuestionRenderer(pi);
 	registerCodemodeRenderer(pi);

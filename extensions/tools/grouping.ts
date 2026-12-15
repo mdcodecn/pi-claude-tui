@@ -1,10 +1,11 @@
 /**
  * Tool grouping + collapsed summary.
  *
- * Event-driven port of dsh-tui's collapse grouping: consecutive read-only tool
- * calls and bash commands within an agent run form a group. The group's first
- * tool renders the whole group — one summary row while collapsed; glance lines
- * with branch connectors only after ctrl+o. The other members render nothing.
+ * Event-driven port of dsh-tui's collapse grouping: consecutive classified tool
+ * calls (read/search/list/edit/write, MCP queries and every bash command) within
+ * an agent run form a group. The group's first tool renders the whole group —
+ * one summary row while collapsed; glance lines with branch connectors only
+ * after ctrl+o. The other members render nothing.
  *
  * Also owns the pending status-dot blink and thinking-duration attribution.
  */
@@ -59,6 +60,9 @@ export interface GroupInfo {
 	searchCount: number;
 	readCount: number;
 	listCount: number;
+	/** 组内编辑 / 写入过的文件数（按路径去重，与读文件同一口径）。 */
+	editCount: number;
+	writeCount: number;
 	bashCount: number;
 	mcpCallCount: number;
 	mcpServers: string[];
@@ -301,6 +305,10 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 	let lastActiveAt = 0;
 	const readPaths = new Set<string>();
 	let readNoPath = 0;
+	const editPaths = new Set<string>();
+	const writePaths = new Set<string>();
+	let editNoPath = 0;
+	let writeNoPath = 0;
 	for (const m of members) {
 		if (m.status === "pending") running = true;
 		if (m.isError) failedCount += 1;
@@ -324,6 +332,14 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 				mcpCallCount += 1;
 				if (c.server && !mcpServers.includes(c.server)) mcpServers.push(c.server);
 				break;
+			case "edit":
+				if (c.path) editPaths.add(c.path);
+				else editNoPath += 1;
+				break;
+			case "write":
+				if (c.path) writePaths.add(c.path);
+				else writeNoPath += 1;
+				break;
 			default:
 				// read: track unique file paths (real Read calls carry a path); bash
 				// reads like `cat`/`head` have no path, so count the operation.
@@ -343,6 +359,8 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 		searchCount,
 		readCount,
 		listCount,
+		editCount: editPaths.size + editNoPath,
+		writeCount: writePaths.size + writeNoPath,
 		bashCount,
 		mcpCallCount,
 		mcpServers,
@@ -481,7 +499,7 @@ function tailOfPartialResult(result: unknown): string {
 /**
  * 恢复/重载会话时从历史消息重建归档折叠组：分组状态本来只由实时事件构建，
  * 恢复后是空的，历史工具调用会退回逐行不折叠的形态。聚合规则与实时一致：
- * 只读/bash 调用归组，非可折叠工具与助手正文断组，user 消息断轮；没有结果的
+ * 可折叠调用（读/搜/列/编辑/写入/查询/执行）归组，不可折叠工具与助手正文断组，user 消息断轮；没有结果的
  * 调用（会话中断在半路）按失败计，与 settleLeakedGroups 同一口径。
  */
 function seedArchivedFromHistory(ctx: ExtensionContext): void {
@@ -775,7 +793,7 @@ export function registerGrouping(pi: ExtensionAPI): void {
 			result: undefined,
 			isError: false,
 		};
-		// Classify read-only calls for collapse grouping.
+		// Classify collapsible calls for collapse grouping.
 		try {
 			record.classification = classifyToolCall(event.toolName, event.args);
 		} catch {
@@ -1106,6 +1124,9 @@ function toolSummary(m: ToolRecord, displayPath: (p: string) => string): string 
 		}
 		case "ls":
 			return sp(args.path ?? ".");
+		case "edit":
+		case "write":
+			return sp(args.path ?? args.file_path);
 		default:
 			return "";
 	}

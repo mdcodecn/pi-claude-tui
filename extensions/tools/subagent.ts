@@ -35,6 +35,7 @@ import {
 	subagentTurns,
 	TOOL_ERR_GENERIC,
 	TOOL_LABEL_BASH,
+	TOOL_LABEL_CODEMODE,
 	TOOL_LABEL_LIST,
 	TOOL_LABEL_MCP,
 	TOOL_LABEL_READ,
@@ -299,6 +300,9 @@ function callFromPreview(tool: string, preview: string | undefined): ToolCall {
 		case "edit":
 		case "write":
 			return { name: tool, args: { path: text } };
+		case "codemode":
+			// 上游的预览串是 `code=<首行>`，剥掉字段名前缀才像真代码。
+			return { name: tool, args: { code: text.startsWith("code=") ? text.slice(5) : text } };
 		default:
 			return { name: tool, args: text };
 	}
@@ -340,14 +344,14 @@ function childToolCalls(result: ChildResult): ToolCall[] {
 
 /**
  * 把单个子任务折成 collapsedSummary 认识的计数组。分类沿用 collapse.ts，所以「搜索/读取/
- * 列出」的口径和主会话的分组行完全一致；未识别的工具名不计数，行尾的轮次会把它显出来。
+ * 列出/编辑/写入/脚本」的口径和主会话的分组行完全一致；未识别的工具名不计数，行尾的轮次会把它显出来。
  * 子 agent 的思考时长没进 details，thinkingMs 固定 0（摘要侧有 1 秒门槛，本来也不显示）。
  * 时态固定过去式：「在跑」由行首的闪烁状态点和行尾的当前动作说，不靠摘要再重复一遂。
  * failedCount 固定 0：子任务自己挂了什么由✗和错误原因承担，不再套一层「，N 条失败」。
  */
 function childGroup(result: ChildResult): CollapsedGroup {
 	const mcpServers: string[] = [];
-	const counts = { search: 0, read: 0, list: 0, bash: 0, mcp: 0, edit: 0, write: 0 };
+	const counts = { search: 0, read: 0, list: 0, bash: 0, mcp: 0, edit: 0, write: 0, codemode: 0 };
 	for (const call of childToolCalls(result)) {
 		switch (classifyToolCall(call.name, call.args)?.kind) {
 			case "search":
@@ -368,6 +372,9 @@ function childGroup(result: ChildResult): CollapsedGroup {
 			case "write":
 				counts.write += 1;
 				break;
+			case "codemode":
+				counts.codemode += 1;
+				break;
 			case "mcp": {
 				counts.mcp += 1;
 				const server = classifyToolCall(call.name, call.args)?.server;
@@ -382,6 +389,7 @@ function childGroup(result: ChildResult): CollapsedGroup {
 		listCount: counts.list,
 		editCount: counts.edit,
 		writeCount: counts.write,
+		codemodeCount: counts.codemode,
 		bashCount: counts.bash,
 		mcpCallCount: counts.mcp,
 		mcpServers,
@@ -491,6 +499,8 @@ function callLabel(kind: CollapseKind): string {
 			return TOOL_LABEL_UPDATE;
 		case "write":
 			return TOOL_LABEL_WRITE;
+		case "codemode":
+			return TOOL_LABEL_CODEMODE;
 		default:
 			return TOOL_LABEL_MCP;
 	}

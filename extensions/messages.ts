@@ -325,6 +325,16 @@ export function statusSessionTotals(duration: string, turns: number): string {
 }
 
 /**
+ * USD 金额 → 人民币显示串，如 `¥0.36`。不足一分（¥0.01）的金额保留两位
+ * 有效数字（如 `¥0.0036`），避免便宜模型下满屏 ¥0.00；与 codemode 的单次
+ * 调用成本格式一致。符号用半角 ¥：全角 ￥ 占两列，会破坏宽度计算。
+ */
+export function formatCnyCost(usd: number, rate: number): string {
+	const cny = usd * rate;
+	return `¥${cny >= 0.01 ? cny.toFixed(2) : cny.toPrecision(2)}`;
+}
+
+/**
  * 宿主 getThinkingLevel() 返回的英文值 → 显示标签。
  * 未收录的值原样显示，避免升级新增档位时状态栏突然变空白。
  */
@@ -689,6 +699,11 @@ export function collapseEdit(count: string, active: boolean): string {
 
 export function collapseWrite(count: string, active: boolean): string {
 	return active ? `正在写入 ${count} 个文件` : `写入了 ${count} 个文件`;
+}
+
+/** codemode 脚本按次计数（不计嵌套调用，那些在展开后的脚本成员预览里）。 */
+export function collapseCodemode(count: string, active: boolean): string {
+	return active ? `正在运行 ${count} 个脚本` : `运行了 ${count} 个脚本`;
 }
 
 /** 思考时长折进组行；时钟不是计数，所以不参与加粗。 */

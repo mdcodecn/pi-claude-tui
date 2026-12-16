@@ -4,10 +4,12 @@
  * detection, collapsedSummary) are verbatim; the node-list group builder is
  * replaced by the event-driven tracker in grouping.ts.
  */
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	COLLAPSE_JOINER,
 	collapseBashRan,
 	collapseBashRunning,
+	collapseCodemode,
 	collapseEdit,
 	collapseFailed,
 	collapseList,
@@ -101,7 +103,7 @@ const MCP_WRITE_VERBS = new Set([
 	"execute",
 ]);
 
-export type CollapseKind = "search" | "read" | "list" | "mcp" | "bash" | "edit" | "write";
+export type CollapseKind = "search" | "read" | "list" | "mcp" | "bash" | "edit" | "write" | "codemode";
 
 export interface CollapseClassification {
 	kind: CollapseKind;
@@ -313,10 +315,37 @@ function stripLeadingComments(command: string): string {
 	return lines.slice(i).join("\n");
 }
 
+/** 脚本摘要占多少显示列（与 builtins.summarizeText 的默认口径一致）。 */
+const SCRIPT_SUMMARY_COLUMNS = 60;
+
+/** 摘要用的单行截断：压掉换行，超宽按终端列截。 */
+function summarizeLine(text: string): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	return visibleWidth(flat) > SCRIPT_SUMMARY_COLUMNS ? truncateToWidth(flat, SCRIPT_SUMMARY_COLUMNS, "…") : flat;
+}
+
+/**
+ * codemode 脚本的折叠摘要：首条注释当标签（去掉 `//`），没有注释就取第一行非空代码；
+ * `// @options:` 是脚本选项，不是意图说明，跳过。都找不到时返回空串。
+ */
+export function codemodeSummary(code: string): string {
+	for (const line of code.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed === "" || trimmed.startsWith("// @options:")) continue;
+		if (trimmed.startsWith("//")) {
+			const comment = trimmed.slice(2).trim();
+			if (comment === "") continue;
+			return summarizeLine(comment);
+		}
+		return summarizeLine(trimmed);
+	}
+	return "";
+}
+
 /**
  * Classify one tool call for group membership: pi's builtin tools
- * (read/bash/grep/find/ls/edit/write) plus `mcp__*`. Every bash call classifies — a
- * non-read-only one joins the group as a counted command.
+ * (read/bash/grep/find/ls/edit/write) plus `mcp__*` and codemode scripts.
+ * Every bash call classifies — a non-read-only one joins the group as a counted command.
  */
 export function classifyToolCall(name: string, args: unknown): CollapseClassification | undefined {
 	const mcp = mcpParts(name);
@@ -356,6 +385,10 @@ export function classifyToolCall(name: string, args: unknown): CollapseClassific
 				...(path === undefined ? {} : { path, hint: { kind: "path", value: path } as const }),
 			};
 		}
+		case "codemode": {
+			const summary = codemodeSummary(argString(args, "code") ?? "");
+			return { kind: "codemode", ...(summary === "" ? {} : { hint: { kind: "comment", value: summary } as const }) };
+		}
 		case "bash": {
 			const command = argString(args, "command");
 			if (command === undefined) return undefined;
@@ -391,6 +424,7 @@ export interface CollapsedGroup {
 	/** 组内编辑 / 写入过的文件数（按路径去重，与读文件同一口径）。 */
 	editCount: number;
 	writeCount: number;
+	codemodeCount: number;
 	bashCount: number;
 	mcpCallCount: number;
 	mcpServers: readonly string[];
@@ -453,7 +487,7 @@ export function collapsedSummary(
 	// 时态跟随组的 ACTIVE 窗口（整轮生成落定前都是进行式，跨批次间的思考暂停），
 	// 不是单个工具是否刚结束——一个工具跑完不会立刻把整行翻成过去式。
 	const active = group.active;
-	const fragment = (kind: "search" | "read" | "list" | "edit" | "write", count: number): void => {
+	const fragment = (kind: "search" | "read" | "list" | "edit" | "write" | "codemode", count: number): void => {
 		parts.push(
 			kind === "search"
 				? collapseSearch(n(count), active)
@@ -463,7 +497,9 @@ export function collapsedSummary(
 						? collapseList(n(count), active)
 						: kind === "edit"
 							? collapseEdit(n(count), active)
-							: collapseWrite(n(count), active),
+							: kind === "write"
+								? collapseWrite(n(count), active)
+								: collapseCodemode(n(count), active),
 		);
 	};
 	// CC folds the thinking duration into the collapsed group line, same
@@ -477,6 +513,7 @@ export function collapsedSummary(
 	if (group.listCount > 0) fragment("list", group.listCount);
 	if (group.editCount > 0) fragment("edit", group.editCount);
 	if (group.writeCount > 0) fragment("write", group.writeCount);
+	if (group.codemodeCount > 0) fragment("codemode", group.codemodeCount);
 	if (group.mcpCallCount > 0) {
 		const server = group.mcpServers.length > 0 ? group.mcpServers.join(", ") : TOOL_LABEL_MCP;
 		// 单次查询不报次数，多次才带「N 次」，与英文表同形。

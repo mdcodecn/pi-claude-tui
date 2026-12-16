@@ -17,6 +17,7 @@ import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	callSummaryInPath,
 	TOOL_LABEL_BASH,
+	TOOL_LABEL_CODEMODE,
 	TOOL_LABEL_EDIT,
 	TOOL_LABEL_FIND,
 	TOOL_LABEL_LIST,
@@ -30,6 +31,7 @@ import {
 	type CollapseClassification,
 	type CollapseHint,
 	classifyToolCall,
+	codemodeSummary,
 	collapsedSummary,
 	formatCollapseHint,
 } from "./collapse.js";
@@ -63,6 +65,7 @@ export interface GroupInfo {
 	/** 组内编辑 / 写入过的文件数（按路径去重，与读文件同一口径）。 */
 	editCount: number;
 	writeCount: number;
+	codemodeCount: number;
 	bashCount: number;
 	mcpCallCount: number;
 	mcpServers: string[];
@@ -299,6 +302,7 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 	let listCount = 0;
 	let bashCount = 0;
 	let mcpCallCount = 0;
+	let codemodeCount = 0;
 	const mcpServers: string[] = [];
 	let running = false;
 	let failedCount = 0;
@@ -340,6 +344,9 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 				if (c.path) writePaths.add(c.path);
 				else writeNoPath += 1;
 				break;
+			case "codemode":
+				codemodeCount += 1;
+				break;
 			default:
 				// read: track unique file paths (real Read calls carry a path); bash
 				// reads like `cat`/`head` have no path, so count the operation.
@@ -361,6 +368,7 @@ function buildGroup(members: ToolRecord[], id: number): GroupInfo {
 		listCount,
 		editCount: editPaths.size + editNoPath,
 		writeCount: writePaths.size + writeNoPath,
+		codemodeCount,
 		bashCount,
 		mcpCallCount,
 		mcpServers,
@@ -499,7 +507,7 @@ function tailOfPartialResult(result: unknown): string {
 /**
  * 恢复/重载会话时从历史消息重建归档折叠组：分组状态本来只由实时事件构建，
  * 恢复后是空的，历史工具调用会退回逐行不折叠的形态。聚合规则与实时一致：
- * 可折叠调用（读/搜/列/编辑/写入/查询/执行）归组，不可折叠工具与助手正文断组，user 消息断轮；没有结果的
+ * 可折叠调用（读/搜/列/编辑/写入/脚本/查询/执行）归组，不可折叠工具与助手正文断组，user 消息断轮；没有结果的
  * 调用（会话中断在半路）按失败计，与 settleLeakedGroups 同一口径。
  */
 function seedArchivedFromHistory(ctx: ExtensionContext): void {
@@ -1097,6 +1105,8 @@ function toolLabel(name: string): string {
 			return TOOL_LABEL_EDIT;
 		case "write":
 			return TOOL_LABEL_WRITE;
+		case "codemode":
+			return TOOL_LABEL_CODEMODE;
 		default:
 			return name.startsWith("mcp__") ? TOOL_LABEL_MCP : name;
 	}
@@ -1127,6 +1137,8 @@ function toolSummary(m: ToolRecord, displayPath: (p: string) => string): string 
 		case "edit":
 		case "write":
 			return sp(args.path ?? args.file_path);
+		case "codemode":
+			return codemodeSummary(typeof args.code === "string" ? args.code : "");
 		default:
 			return "";
 	}

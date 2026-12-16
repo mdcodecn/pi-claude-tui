@@ -1056,7 +1056,7 @@ export function expandedStatBody(
 }
 
 /** 成员在展开组里的预览：状态点、工具名、参数、结果都从 ToolRecord 取。 */
-type GroupPreviewMember = {
+export type GroupMember = {
 	toolCallId: string;
 	toolName: string;
 	args: unknown;
@@ -1064,6 +1064,17 @@ type GroupPreviewMember = {
 	result: unknown;
 	partialText?: string;
 };
+
+/** 插件式成员预览：不在本模块注册的工具（codemode）自己拼展开组里的结果预览。 */
+export type GroupMemberPreviewer = (m: GroupMember, theme: Theme, rows: number, cwd: string) => string;
+
+/** 工具名 → 预览拼装函数；codemode 在 registerCodemodeRenderer 里登记。 */
+const groupMemberPreviewers = new Map<string, GroupMemberPreviewer>();
+
+/** 供 builtins 之外的渲染器为展开组里的成员登记自己的预览拼装。 */
+export function registerGroupMemberPreviewer(toolName: string, previewer: GroupMemberPreviewer): void {
+	groupMemberPreviewers.set(toolName, previewer);
+}
 
 /**
  * edit/write 成员在展开组里的预览：统计行 + 统一格式的 diff，总行数封顶 rows。
@@ -1084,7 +1095,7 @@ function diffMemberPreview(diff: ParsedDiff, path: string, theme: Theme, rows: n
 }
 
 /** edit 成员：details.patch 优先，旧记录退回 edits[] 拼 diff（与独立路径同口径）。 */
-function editMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): string {
+function editMemberPreview(m: GroupMember, theme: Theme, rows: number): string {
 	const args = (m.args ?? {}) as { path?: unknown; edits?: unknown };
 	const fp = typeof args.path === "string" ? args.path : "";
 	const details = (m.result as { details?: { patch?: unknown } } | undefined)?.details;
@@ -1098,7 +1109,7 @@ function editMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): s
 }
 
 /** write 成员：覆盖已有文件给 diff，新建 / 超大文件 / 快照丢失时退回报行数。 */
-function writeMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): string {
+function writeMemberPreview(m: GroupMember, theme: Theme, rows: number): string {
 	// 归档/历史重建时结果已清、capArgs 又把 content 截到 512 字，再算行数或 diff 只会报错数。
 	if (m.result === undefined) return "";
 	const args = (m.args ?? {}) as { path?: unknown; content?: unknown };
@@ -1115,7 +1126,7 @@ function writeMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): 
 
 /** The per-member result line for an expanded group's glance preview.
  *  展开态的行数预算随终端高度与成员数变化，所以预算由调用方算好传入。 */
-function groupMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): string {
+function groupMemberPreview(m: GroupMember, theme: Theme, rows: number, cwd: string): string {
 	if (m.status === "pending") {
 		// 批内运行中的成员：尾窗对齐独立 bash 的实时预览（CC 固定 5 行尾巴），
 		// 还没有输出可显时只留省略号，不把预览块撑成空行。
@@ -1124,6 +1135,9 @@ function groupMemberPreview(m: GroupPreviewMember, theme: Theme, rows: number): 
 		if (collected.total === 0) return theme.fg("dim", "…");
 		return collected.lines.map((l) => theme.fg("dim", l)).join("\n");
 	}
+	// 别的模块登记了预览拼法的工具（codemode）先问它，失败态也交给它自己画。
+	const previewer = groupMemberPreviewers.get(m.toolName);
+	if (previewer) return previewer(m, theme, rows, cwd);
 	// edit/write 成功的结果正文是英文回执加诊断，展开组里换成增删统计与 diff 行；
 	// 出错照旧走下面的原文回显（失败原因不能丢）。
 	if (m.status === "success") {
@@ -1164,7 +1178,7 @@ function renderGroupCall(toolCallId: string, theme: Theme, ctx: RenderContext): 
 	// 只在 ctrl+o 展开时到这里，行预算按终端可用高度铺满。
 	invalidateOnGeometryChange(ctx);
 	const rows = expandedPreviewBudget(info.group.members.length);
-	return renderGroupPreview(info, theme, displayPathFor(ctx), (m) => groupMemberPreview(m, theme, rows));
+	return renderGroupPreview(info, theme, displayPathFor(ctx), (m) => groupMemberPreview(m, theme, rows, ctx.cwd));
 }
 
 function renderGroupResult(toolCallId: string, ctx: RenderContext): string | undefined {
@@ -1174,6 +1188,21 @@ function renderGroupResult(toolCallId: string, ctx: RenderContext): string | und
 	// The whole group (collapsed summary or expanded preview) is rendered by
 	// renderGroupCall; renderResult must add nothing or the group is doubled.
 	return "";
+}
+
+/**
+ * 外部渲染器（codemode）接入分组的调用槽：命中分组时返回组组件（leader 画整组，
+ * 隐藏成员画 0 行），没分组时返回 undefined 交回工具自己的渲染。
+ */
+export function groupCallComponent(ctx: RenderContext, theme: Theme): Component | undefined {
+	const grouped = renderGroupCall(ctx.toolCallId, theme, ctx);
+	return grouped === undefined ? undefined : groupComponent(ctx, theme, grouped);
+}
+
+/** 同上，结果槽：命中分组时返回空组件（整组已经由 leader 的调用槽画完了）。 */
+export function groupResultComponent(ctx: RenderContext): Component | undefined {
+	const grouped = renderGroupResult(ctx.toolCallId, ctx);
+	return grouped === undefined ? undefined : cachedText(ctx.lastComponent, grouped);
 }
 
 // ---------------------------------------------------------------------------

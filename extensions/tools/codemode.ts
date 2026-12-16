@@ -14,6 +14,7 @@
 
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import {
+	moreLines,
 	TOOL_ERR_GENERIC,
 	TOOL_LABEL_BASH,
 	TOOL_LABEL_CODEMODE,
@@ -21,6 +22,8 @@ import {
 	TOOL_LABEL_MCP,
 	TOOL_LABEL_READ,
 	TOOL_LABEL_SEARCH,
+	TOOL_LABEL_UPDATE,
+	TOOL_LABEL_WRITE,
 	TOOL_NO_OUTPUT,
 	TOOL_PROGRESS_CODEMODE,
 	toolStatCodemode,
@@ -28,8 +31,12 @@ import {
 import {
 	collapsedRow,
 	expandedStatBody,
+	type GroupMember,
+	groupCallComponent,
+	groupResultComponent,
 	RESULT_INDENT,
 	type RenderContext,
+	registerGroupMemberPreviewer,
 	resultOwnsRow,
 	shortPath,
 	statusDot,
@@ -37,7 +44,7 @@ import {
 	toolBody,
 	toolHeader,
 } from "./builtins.js";
-import { type CollapseKind, classifyToolCall } from "./collapse.js";
+import { type CollapseKind, classifyToolCall, codemodeSummary } from "./collapse.js";
 import { makeText } from "./grouping.js";
 
 /** 宿主给 codemode 的入参：模型写的 JavaScript 源码。 */
@@ -65,24 +72,6 @@ const NESTED_ARGS_COLUMNS = 80;
 function scriptCode(args: unknown): string {
 	const code = (args as CodemodeParams | undefined)?.code;
 	return typeof code === "string" ? code : "";
-}
-
-/**
- * 折叠行括号里的摘要：首条注释当标签（去掉 `//`），没有注释就取第一行非空代码；
- * `// @options:` 是脚本选项，不是意图说明，跳过。都找不到时返回空串。
- */
-function scriptSummary(code: string): string {
-	for (const line of code.split("\n")) {
-		const trimmed = line.trim();
-		if (trimmed === "" || trimmed.startsWith("// @options:")) continue;
-		if (trimmed.startsWith("//")) {
-			const comment = trimmed.slice(2).trim();
-			if (comment === "") continue;
-			return summarizeText(comment);
-		}
-		return summarizeText(trimmed);
-	}
-	return "";
 }
 
 function readCalls(details: unknown): NestedCall[] {
@@ -161,6 +150,13 @@ function kindLabel(kind: CollapseKind): string {
 			return TOOL_LABEL_LIST;
 		case "mcp":
 			return TOOL_LABEL_MCP;
+		case "edit":
+			// 与子代理回放的 callLabel 同口径：edit 说工具头的「更新」。
+			return TOOL_LABEL_UPDATE;
+		case "write":
+			return TOOL_LABEL_WRITE;
+		case "codemode":
+			return TOOL_LABEL_CODEMODE;
 	}
 }
 
@@ -239,7 +235,25 @@ function callBody(code: string, theme: Theme, expanded: boolean, header: string)
 	return [header, ...lines].join("\n");
 }
 
+/**
+ * 展开组里的脚本成员：统计行 + 嵌套调用行 + 输出正文，与独立展开态同一套拼法
+ * （expandedLines），总行数按 rows 封顶。codemode 不在 builtins 内，从这里登记进组预览。
+ */
+function codemodeMemberPreview(m: GroupMember, theme: Theme, rows: number, cwd: string): string {
+	const calls = readCalls((m.result as { details?: unknown } | undefined)?.details);
+	const output = outputText(m.result);
+	const failed = m.status === "error";
+	const lines = [
+		failed ? theme.fg("error", errorDetail(output)) : rowStat(calls, output, theme),
+		...expandedLines(calls, output, failed, theme, cwd),
+	];
+	if (lines.length <= rows) return lines.join("\n");
+	const head = Math.max(1, rows - 1);
+	return [...lines.slice(0, head), theme.fg("dim", moreLines(lines.length - head))].join("\n");
+}
+
 export function registerCodemodeRenderer(pi: ExtensionAPI): void {
+	registerGroupMemberPreviewer("codemode", codemodeMemberPreview);
 	pi.registerToolRenderer((toolName, next) => {
 		// 解析链里返回值就是最终渲染器，不调 next() 不会往下走：非本工具必须交回。
 		if (toolName !== "codemode") return next();
@@ -251,18 +265,23 @@ export function registerCodemodeRenderer(pi: ExtensionAPI): void {
 
 			renderCall(args, theme, ctx) {
 				const c = ctx as unknown as RenderContext;
+				// 进了折叠组：整组由 leader 的调用槽画（leader 画摘要/预览，隐藏成员画 0 行）。
+				const grouped = groupCallComponent(c, theme);
+				if (grouped !== undefined) return grouped;
 				// 折叠态这一行归结果槽（它带得上调用数与输出行数），调用头让位成 0 行。
 				if (resultOwnsRow(c)) return makeText(c.lastComponent, "");
 				const code = scriptCode(args);
-				const header = toolHeader(TOOL_LABEL_CODEMODE, scriptSummary(code), theme, statusDot(c, theme));
+				const header = toolHeader(TOOL_LABEL_CODEMODE, codemodeSummary(code), theme, statusDot(c, theme));
 				return makeText(c.lastComponent, callBody(code, theme, c.expanded, header));
 			},
 
 			renderResult(result, { expanded, isPartial }, theme, ctx) {
 				const c = ctx as unknown as RenderContext;
+				const grouped = groupResultComponent(c);
+				if (grouped !== undefined) return grouped;
 				const calls = readCalls(result.details);
 				const output = outputText(result);
-				const summary = scriptSummary(scriptCode(c.args));
+				const summary = codemodeSummary(scriptCode(c.args));
 
 				// 流式进行中：折叠态不占第二行，状态点已经在闪；展开态报已经发生的调用。
 				if (isPartial) {

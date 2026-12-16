@@ -9,12 +9,15 @@
  * auto-compact fires.
  */
 
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { isExtraDetail } from "./commands.js";
 import { getContextBarMode, getContextBarWidth, onContextBarChange, renderContextSegment } from "./context-bar.js";
 import {
+	formatCnyCost,
 	STATUS_DETAIL_BADGE,
 	STATUS_NO_MODEL,
 	statusSessionTotals,
@@ -43,6 +46,30 @@ export function tildeHome(cwd: string): string {
 // Loose type for the assistant message usage we sum (avoids a direct pi-ai dependency).
 interface AssistantUsage {
 	usage: { cost: { total: number } };
+}
+
+// pi 的 usage.cost 以 USD 计价，状态栏按用户要求显示人民币。汇率为固定值，
+// 可在 ~/.pi/agent/settings.json 用 ccCnyRate（正数）覆盖，默认 7.2。
+// 读取结果缓存 5 秒（与 commands.ts / grouping.ts 相同的缓存策略），
+// 改文件后无需重启即可生效。
+const SETTINGS_KEY_CNY_RATE = "ccCnyRate";
+const DEFAULT_USD_TO_CNY = 7.2;
+const CNY_RATE_CACHE_TTL_MS = 5_000;
+let cnyRateCache: { value: number; timestamp: number } | null = null;
+
+function usdToCnyRate(): number {
+	const now = Date.now();
+	if (cnyRateCache && now - cnyRateCache.timestamp < CNY_RATE_CACHE_TTL_MS) return cnyRateCache.value;
+	let rate = DEFAULT_USD_TO_CNY;
+	try {
+		const raw = JSON.parse(readFileSync(join(getAgentDir(), "settings.json"), "utf8"));
+		const value = raw?.[SETTINGS_KEY_CNY_RATE];
+		if (typeof value === "number" && Number.isFinite(value) && value > 0) rate = value;
+	} catch {
+		// 文件缺失或 JSON 无效时用默认汇率
+	}
+	cnyRateCache = { value: rate, timestamp: now };
+	return rate;
 }
 
 /** <60秒 "N秒"，<1小时 "M分S秒"，其余 "H小时M分S秒"。 */
@@ -174,7 +201,7 @@ export function registerStatusLine(pi: ExtensionAPI): void {
 						}
 						if (withBranch && branch) parts.push(tint(piCoralTeal.semantic.branch)(`⎇ ${branch}`));
 						if (contextSegment) parts.push(contextSegment);
-						if (cost > 0) parts.push(tint(piCoralTeal.semantic.cost)(`$${cost.toFixed(2)}`));
+						if (cost > 0) parts.push(tint(piCoralTeal.semantic.cost)(formatCnyCost(cost, usdToCnyRate())));
 						// Session totals; hidden on a fresh session before the first turn
 						// completes.
 						if (turns > 0) {

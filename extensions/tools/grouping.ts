@@ -791,6 +791,11 @@ export function registerGrouping(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_execution_start", async (event) => {
+		// 工具内部经 ctx.executeTool 发起的嵌套调用（如 codemode 脚本里的 tools.read）
+		// 也走这条事件并带着 parentToolCallId。它们不属于折叠分组：已经记在父调用的
+		// details.calls 里、由父工具自己的展开态展示；混进来既会把嵌套的 read/bash 算进
+		// 摘要计数，未分类的嵌套工具（如 ctx_execute）还会把当前分组切断。
+		if (event.parentToolCallId !== undefined) return;
 		const record: ToolRecord = {
 			toolCallId: event.toolCallId,
 			toolName: event.toolName,
